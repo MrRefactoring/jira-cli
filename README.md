@@ -20,7 +20,7 @@ target/release/jira issue create --project DEMO --type Task --summary "First iss
 target/release/jira issue list --assignee @me --status "To Do,Done" --print-jql
 ```
 
-The generated catalog covers 1,533 operations across 11 surfaces in [jira 0.6.0](https://crates.io/crates/jira/0.6.0). Each command builds a typed SDK request. This count measures catalog coverage. Offline tests check the HTTP method and path of all 722 GET operations. Only a subset of operations has been tested against live Jira.
+The generated catalog covers 1,533 operations across 11 surfaces in [jira 0.6.0](https://crates.io/crates/jira/0.6.0). Each command builds a typed SDK request. This count measures catalog coverage. Offline tests build every operation with sample arguments and check its HTTP method and path. They do not validate business rules or permissions on a Jira site. Only a subset of operations has been tested against live Jira.
 
 Use `jira init --profile demo --type dc --host https://jira.example.org --project DEMO --read-only` for a read-only Data Center profile. Use `jira doctor -p demo` to check the connection. For headless environments set `JIRA_HOST` and `JIRA_TYPE` (`cloud` or `dc`). Supply credentials only to the intended process and site. Never put tokens in arguments, TOML or a project repository.
 
