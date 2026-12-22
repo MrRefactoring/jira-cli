@@ -33,6 +33,10 @@ pub enum Action {
     Create(Change),
     #[command(about = "Move one Cloud issue to a project and issue type")]
     Move(movement::Move),
+    #[command(about = "Switch to an existing local branch for this issue")]
+    Checkout(crate::git::Switch),
+    #[command(about = "Create a local feature branch from the issue key and summary")]
+    Start(crate::git::Switch),
     #[command(about = "Update an issue with fields or a JSON document")]
     Edit {
         #[command(flatten)]
@@ -180,7 +184,25 @@ fn normalize(mut v: Value, flat: bool, cli: &Cli) -> Value {
     result
 }
 
+impl Action {
+    pub fn local(&self, cli: &Cli) -> bool {
+        match self {
+            Self::Start(args) => args.local(cli, true),
+            Self::Checkout(args) => args.local(cli, false),
+            Self::List(args) => args.print_jql,
+            _ => false,
+        }
+    }
+}
+
 pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
+    if let Action::Start(args) | Action::Checkout(args) = action
+        && action.local(cli)
+    {
+        return args
+            .run(cli, matches!(action, Action::Start(_)), None)
+            .await;
+    }
     let p = if cli.dry_run || matches!(action,Action::List(args) if args.print_jql) {
         let cfg = if cli.no_config {
             Config::default()
@@ -217,6 +239,10 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
     };
 
     match action {
+        Action::Start(args) | Action::Checkout(args) => {
+            args.run(cli, matches!(action, Action::Start(_)), Some(&p))
+                .await
+        }
         Action::Move(args) => args.run(cli, &p).await,
         Action::List(args) => {
             let jql = args.query(p.default_project.as_ref(), cli.project.issue.jql.as_ref())?;

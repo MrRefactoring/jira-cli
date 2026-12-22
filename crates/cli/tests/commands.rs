@@ -693,3 +693,73 @@ fn branch_context_requires_opt_in_for_changes() {
         "/rest/api/3/issue/QA-77"
     );
 }
+
+#[test]
+fn start_reads_summary_then_switches_before_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let root = dir.path().to_path_buf();
+    let server = std::thread::spawn(move || {
+        for (request, status, payload) in [
+            (
+                "GET /rest/api/3/issue/OPS-42?",
+                "200 OK",
+                r#"{"fields":{"summary":"Login   Form!"}}"#,
+            ),
+            (
+                "POST /rest/api/3/issue/OPS-42/transitions ",
+                "403 Forbidden",
+                "{}",
+            ),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&socket).lines();
+            assert!(lines.next().unwrap().unwrap().starts_with(request));
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            if request.starts_with("POST") {
+                assert_eq!(
+                    std::fs::read_to_string(root.join(".git/HEAD"))
+                        .unwrap()
+                        .trim(),
+                    "ref: refs/heads/feature/OPS-42-login-form"
+                );
+            }
+            write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+        }
+    });
+    let run = |cmd: &str, code| {
+        exec(
+            cli()
+                .current_dir(dir.path())
+                .env("JIRA_HOST", &host)
+                .args(cmd.split_whitespace()),
+            code,
+        )
+    };
+    run("issue start OPS-42 --transition 11", 13);
+    run(
+        "issue start OPS-42 --branch bad..OPS-42 --transition 11 --yes",
+        2,
+    );
+    let preview = run(
+        "issue start OPS-42 --branch feature/OPS-42 --transition 11 --dry-run",
+        0,
+    );
+    assert_eq!(preview["transition"]["body"]["transition"]["id"], "11");
+    assert_eq!(run("status", 0)["branch"], "main");
+    assert_eq!(
+        run("issue start OPS-42 --transition 11 --yes", 10)["error"]["code"],
+        "PARTIAL_FAILURE"
+    );
+    server.join().unwrap();
+    assert_eq!(run("status", 0)["issues"], json!(["OPS-42"]));
+}

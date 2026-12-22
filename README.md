@@ -102,6 +102,17 @@ jira issue edit --from-branch --add labels=triage --dry-run
 jira issue move --from-branch --project OPS --type 10002 --dry-run
 ```
 
+Use `jira status` to list the branch and its issue keys locally. Use `jira issue start OPS-42` to create a branch from HEAD. The default name is `feature/OPS-42-login-form` for a summary of “Login Form”. The CLI reads the Jira summary even in preview mode and uses up to 48 characters of its lowercase slug. Use `--branch feature/OPS-42` or set `branch_format = "feature/{key}"` under `[git]` to keep summaries out of branch names and work offline.
+
+```sh
+jira issue start OPS-42 --dry-run
+jira issue start OPS-42 --transition 11 --yes
+jira issue checkout OPS-42
+jira issue checkout OPS-42 --branch feature/OPS-42-login-form
+```
+
+`checkout` only switches to existing local branches. Both commands skip Git hooks and never push. To change the workflow status after a successful switch, supply both `--transition ID` and `--yes`. If the transition fails, the new branch remains checked out. Check the issue status before retrying.
+
 ## Edit and move issues
 
 Use `--field` for a named value and `--field-json` for an exact JSON value. Pass a field ID when the name is ambiguous. Use `--add` and `--remove` for native Jira operations. Only use `--read-modify-write` if the field requires replacing a collection. Concurrent changes to the collection can be lost.

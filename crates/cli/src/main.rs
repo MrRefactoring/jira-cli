@@ -83,6 +83,8 @@ enum Cmd {
     },
     #[command(about = "Inspect compiled API support without connecting")]
     Capabilities,
+    #[command(about = "Show the current Git branch and Jira issue keys")]
+    Status,
     #[command(about = "Run a generated SDK operation", disable_help_flag = true)]
     Api {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -214,12 +216,13 @@ async fn run(cli: &Cli) -> Result<()> {
                 action: auth::Action::Login { .. }
             } | Cmd::Issue { .. }
         )
-        && !matches!(&cli.cmd,Cmd::Issue{action:issues::Action::List(args)} if args.print_jql)
+        && !matches!(&cli.cmd,Cmd::Issue{action} if action.local(cli))
     {
         return Err("Use --dry-run or --print-jql in offline mode".into());
     }
     let v = match &cli.cmd {
         Cmd::External(_) => unreachable!(),
+        Cmd::Status => git::status()?,
         Cmd::Alias { action } => aliases::manage(cli, action)?,
         Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
         Cmd::Cache { action } => fields::cache(cli, action)?,
