@@ -908,3 +908,100 @@ fn issue_actions_select_native_routes_and_require_confirmation() {
         }
     }
 }
+
+#[test]
+fn lost_move_response_requires_a_new_confirmation_and_rechecks_late_changes() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/3/myself ";
+        let account = json!({"accountId":"fixture"});
+        let submit = "POST /rest/api/3/bulk/issues/move ";
+        let fetch = "POST /rest/api/3/issue/bulkfetch ";
+        let issue = |id: &str, parent: &str| json!({"id":id,"fields":{"project":{"key":"OPS"},"issuetype":{"id":"3"},"parent":{"key":parent}}});
+        let partial = json!({"issues":[issue("2","OPS-1"),issue("1","OPS-8")]});
+        for (request, payload) in [
+            (me, account.clone()),
+            (
+                "GET /rest/api/3/search/jql?",
+                json!({"issues":[{"id":"1"},{"id":"2"}],"isLast":true}),
+            ),
+            (me, account.clone()),
+            (submit, Value::Null),
+            (me, account.clone()),
+            (fetch, json!({"issues":[]})),
+            (me, account.clone()),
+            (fetch, partial.clone()),
+            (me, account.clone()),
+            (fetch, partial),
+            (me, account.clone()),
+            (me, account),
+            (fetch, json!({"issues":[issue("2","OPS-8")]})),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(request), "{line} expected {request}");
+            let mut size = 0;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = len.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; size]).unwrap();
+            if payload.is_null() {
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.to_string().len(),payload).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(args),
+            code,
+        )
+    };
+    let plan = run(
+        &[
+            "issue",
+            "move",
+            "--project",
+            "OPS",
+            "--type",
+            "3",
+            "--parent",
+            "OPS-8",
+            "--jql",
+            "project = QA",
+            "--all",
+        ],
+        0,
+    );
+    let id = plan["planId"].as_str().unwrap();
+    let apply = ["issue", "move", "--apply-plan", id, "--yes"];
+    run(&apply, 6);
+    run(&apply, 6);
+    let preview = run(&["issue", "move", "--apply-plan", id, "--dry-run"], 0);
+    assert_eq!(preview["issueIds"], json!(["2"]));
+    assert!(preview["planId"].is_null());
+    let next = run(&apply, 0);
+    assert_eq!(next["status"], "confirmation_required");
+    assert_eq!(next["issueIds"], json!(["2"]));
+    let new_id = next["planId"].as_str().unwrap();
+    assert_ne!(id, new_id);
+    run(&apply, 6);
+    let retry = ["issue", "move", "--apply-plan", new_id, "--yes"];
+    run(&retry[..4], 13);
+    assert_eq!(run(&retry, 0)["status"], "complete");
+    server.join().unwrap();
+}

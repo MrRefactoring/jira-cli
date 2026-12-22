@@ -63,6 +63,54 @@ impl Plans {
             task,
         })
     }
+    pub fn submission_lock(&self) -> Result<std::fs::File> {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(config_path()?.with_file_name("submission.lock"))?;
+        lock.try_lock().map_err(|_| {
+            Failure(
+                6,
+                "CONFLICT",
+                "A submission is in progress. Try again after it finishes.".into(),
+            )
+        })?;
+        Ok(lock)
+    }
+
+    pub fn reconcile(&self, id: &str, plan: &Plan, remaining: &[String]) -> Result<Option<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        let next = if remaining.is_empty() {
+            None
+        } else {
+            Some(tx.query_row(
+                "INSERT INTO plans(id,scope,operation,ids,changes,expires)
+                 SELECT lower(hex(randomblob(12))),scope,operation,?2,json_set(changes,'$.recheck',json('true')),unixepoch()+86400
+                 FROM plans WHERE id=?1 RETURNING id",
+                params![id,serde_json::to_string(remaining)?],|r|r.get::<_,String>(0))?)
+        };
+        let status = if next.is_some() {
+            "replaced"
+        } else {
+            "complete"
+        };
+        self.changed(tx.execute(
+            "UPDATE plans SET status=?2,changes=NULL,done=?3
+             WHERE id=?1 AND status=?4 AND done=?5 AND expires>unixepoch()",
+            params![
+                id,
+                status,
+                i64::try_from(plan.ids.len() - remaining.len())?,
+                plan.status,
+                i64::try_from(plan.done)?
+            ],
+        )?)?;
+        tx.commit()?;
+        Ok(next)
+    }
+
     pub fn claim(&self, id: &str, done: usize) -> Result<()> {
         self.changed(self.0.execute("UPDATE plans SET status='submitting' WHERE id=?1 AND done=?2 AND status='ready' AND expires>unixepoch()",params![id,i64::try_from(done)?])?)
     }

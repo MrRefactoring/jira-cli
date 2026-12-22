@@ -151,7 +151,9 @@ jira plan --clear PLAN_ID --yes
 
 Replace `PLAN_ID` with the returned `planId`. Use `--all` instead of `--limit` to select every matching issue. The first command saves the exact issue IDs and destination for 24 hours. Adding `--dry-run` to that command previews the selection without saving a plan. Automatic subtask moves are disabled for plans.
 
-Apply with the same site, profile and Cloud account. The CLI uses the saved IDs and sends up to 1,000 per batch. It checks the IDs returned by Jira before starting another batch. A failed check stops the operation. Run the same apply command to resume polling a known task. Review Jira manually if a submission has no task ID.
+Apply with the same site, profile and Cloud account. The CLI uses the saved IDs and sends up to 1,000 per batch. It checks the IDs returned by Jira before starting another batch. A failed check stops the operation. Run the same apply command to resume polling a known task. If a submission loses its task ID, run the same apply command to reconcile the interrupted batch. Add `--dry-run` to preview recovery without changing the saved plan.
+
+The CLI reads the frozen IDs and checks the destination project, issue type and explicit parent. Missing issues stop recovery. If every issue matches, the plan completes. Otherwise the CLI returns `confirmation_required` and a new `planId` for the remaining IDs, including unsubmitted batches. Review this list and apply the **new** ID with `--yes`. The original plan cannot submit again. The CLI rechecks the replacement batch before sending it. Jira can still finish an earlier task after a check, so confirm that the original operation has stopped before approving the new plan.
 
 `state.db` lives beside `config.toml`. It stores the plan locally in SQLite. Protect this directory as user data. The CLI clears change values after successful completion or when it next opens the database after expiration. It keeps IDs and progress until you clear the plan. Clearing a local plan does not cancel work on Jira.
 

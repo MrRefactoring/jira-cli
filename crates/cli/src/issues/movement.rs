@@ -1,3 +1,8 @@
+use jira::cloud::models::BulkFetchIssueRequest;
+use jira::futures_util::TryStreamExt;
+use jira_rs_cli_core::plans::Plans;
+use std::collections::BTreeMap;
+
 use crate::{Cli, Failure, Profile, Result, api, emit};
 use clap::Args;
 use jira::cloud::{
@@ -37,9 +42,6 @@ pub struct Move {
     #[arg(long,conflicts_with_all=["key","from_branch","project","kind","parent","include_subtasks","jql","no_wait"],help="Apply or resume a saved move plan")]
     apply_plan: Option<String>,
 }
-
-use jira::futures_util::TryStreamExt;
-use jira_rs_cli_core::plans::Plans;
 
 fn payload(target: String, ids: Vec<String>, include: bool) -> IssueBulkMovePayload {
     let mapping = TargetToSourcesMapping {
@@ -223,27 +225,52 @@ impl Move {
                         cli.compact,
                     );
                 }
-                "ready" | "tracking" => {}
-                "submitting" => {
+                "ready" | "tracking" | "submitting" => {}
+                "replaced" => {
                     return Err(Failure(
                         6,
                         "CONFLICT",
-                        "Submission outcome unknown. Check Jira before creating another plan."
-                            .into(),
+                        "Plan replaced. Inspect jira plan for the new plan ID.".into(),
                     )
                     .into());
                 }
                 _ => return Err("Plan expired. Review a new plan.".into()),
             }
-            let changes = plan.changes.ok_or("Missing move destination")?;
+            let changes = plan.changes.as_ref().ok_or("Missing move destination")?;
+            let target = changes["target"].as_str().ok_or("Missing destination")?;
+            let end = (plan.done + 1000).min(plan.ids.len());
+            let uncertain = plan.status == "submitting";
+            if uncertain || (plan.status == "ready" && changes["recheck"] == true) {
+                let _lock = db.submission_lock()?;
+                let batch = &plan.ids[plan.done..end];
+                let mut remaining = remaining_ids(&cloud, target, batch).await?;
+                let matched = batch.len() - remaining.len();
+                if uncertain || matched > 0 {
+                    remaining.extend_from_slice(&plan.ids[end..]);
+                    let next = if cli.dry_run {
+                        None
+                    } else {
+                        db.reconcile(id, &plan, &remaining)?
+                    };
+                    let status = if remaining.is_empty() {
+                        "complete"
+                    } else {
+                        "confirmation_required"
+                    };
+                    return emit(
+                        &json!({"previousPlanId":id,"planId":next,"issueIds":remaining,"count":remaining.len(),
+                        "status":status,"done":plan.done+matched,"changes":{"target":target},"dryRun":cli.dry_run,
+                        "inferSubtaskTypeDefault":false}),
+                        cli.compact,
+                    );
+                }
+            }
             if cli.dry_run {
                 return emit(
                     &json!({"planId":id,"issueIds":plan.ids,"changes":changes,"status":plan.status,"done":plan.done,"taskId":plan.task,"inferSubtaskTypeDefault":false}),
                     cli.compact,
                 );
             }
-            let target = changes["target"].as_str().ok_or("Missing destination")?;
-            let end = (plan.done + 1000).min(plan.ids.len());
             let task = if let Some(task) = plan.task {
                 task
             } else {
@@ -252,18 +279,19 @@ impl Move {
                     plan.ids[plan.done..end].to_vec(),
                     false,
                 ));
+                let _lock = db.submission_lock()?;
                 db.claim(id, plan.done)?;
                 let response = request.send_raw().await.map_err(|e| {
                     Failure(
                         6,
                         "CONFLICT",
                         format!(
-                            "Plan {id} stopped ({}). Verify Jira before retrying.",
+                            "Plan {id} stopped ({}). Run --apply-plan {id} --yes again to reconcile without resubmitting.",
                             Failure::classify(&e).1
                         ),
                     )
                 })?;
-                let task = task_id(&response)?.to_owned();
+                let task=task_id(&response).map_err(|_|Failure(6,"CONFLICT",format!("Missing task ID. Run --apply-plan {id} --yes again to reconcile without resubmitting.")))?.to_owned();
                 db.submitted(id, &task)?;
                 task
             };
@@ -296,6 +324,73 @@ impl Move {
             db.finish_batch(id, &task, end, end == plan.ids.len())?;
         }
     }
+}
+
+fn matches_reference(value: &Value, expected: &str) -> Result<bool> {
+    let attr = if expected.bytes().all(|c| c.is_ascii_digit()) {
+        "id"
+    } else {
+        "key"
+    };
+    let actual = value[attr]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            Failure(
+                6,
+                "CONFLICT",
+                format!("Missing {attr} while checking move results"),
+            )
+        })?;
+    Ok(actual.eq_ignore_ascii_case(expected))
+}
+
+async fn remaining_ids(cloud: &CloudClient, target: &str, ids: &[String]) -> Result<Vec<String>> {
+    let mut parts = target.split(',');
+    let project = parts.next().ok_or("Missing target project")?;
+    let kind = parts.next().ok_or("Missing target issue type")?;
+    let parent = parts.next();
+    let result = cloud
+        .issues()
+        .bulk_fetch_issues(BulkFetchIssueRequest {
+            fields: Some(vec!["project".into(), "issuetype".into(), "parent".into()]),
+            issue_ids_or_keys: ids.to_vec(),
+            ..Default::default()
+        })
+        .send_raw()
+        .await?;
+    let mut issues = BTreeMap::new();
+    let incomplete = || {
+        Failure(
+            6,
+            "CONFLICT",
+            "Cannot verify all issue IDs. The plan was left unchanged.".into(),
+        )
+    };
+    for row in result["issues"].as_array().ok_or_else(incomplete)? {
+        let id = row["id"].as_str().ok_or_else(incomplete)?;
+        if issues.insert(id, &row["fields"]).is_some() {
+            return Err(incomplete().into());
+        }
+    }
+    if issues.len() != ids.len() {
+        return Err(incomplete().into());
+    }
+    let mut remaining = Vec::new();
+    for id in ids {
+        let fields = issues.get(id.as_str()).ok_or_else(incomplete)?;
+        let same_project = matches_reference(&fields["project"], project)?;
+        let same_type = matches_reference(&fields["issuetype"], kind)?;
+        let same_parent = match parent {
+            None => true,
+            Some(_) if fields["parent"].is_null() => false,
+            Some(key) => matches_reference(&fields["parent"], key)?,
+        };
+        if !(same_project && same_type && same_parent) {
+            remaining.push(id.clone());
+        }
+    }
+    Ok(remaining)
 }
 
 async fn track(cloud: &CloudClient, id: &str) -> Result<Value> {
