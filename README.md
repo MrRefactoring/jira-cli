@@ -90,6 +90,18 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Answer required fields in a terminal
+
+```sh
+jira issue create --project OPS --dry-run
+```
+
+With a configured Jira site, the CLI reads the available issue types and required fields for your project. Select a type by number or pass `--type`. The CLI skips supplied fields and Jira defaults. Select allowed values by number, enter a comma-separated selection for multiple values, or supply JSON when requested. A blank answer cancels creation. Prompts go to stderr.
+
+A preview can read metadata but cannot create an issue. Use `--yes` for a write. Each run collects its own answers. Offline previews and previews without a configured site ask only for a missing project, issue type or summary. Jira can require more fields when you submit.
+
+The CLI skips these questions in CI, with `--json`, `--compact` or `--no-input`, or when any standard stream is redirected. For scripts, pass required values with flags or `--input`.
+
 ## Create issues from templates
 
 Choose `bug`, `task` or `story` for a built-in issue type and Markdown outline. Supply the summary yourself or use the editor.

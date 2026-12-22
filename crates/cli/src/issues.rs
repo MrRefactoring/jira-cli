@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 mod assets;
 mod editor;
 mod movement;
+mod prompts;
 mod templates;
 mod text;
 mod uploads;
@@ -322,6 +323,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             .run(cli, matches!(action, Action::Start(_)), None)
             .await;
     }
+    let mut offline = cli.offline;
     let p = if cli.dry_run || matches!(action,Action::List(args) if args.print_jql) {
         let cfg = if cli.no_config {
             Config::default()
@@ -336,6 +338,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
         {
             resolve(cli)?
         } else {
+            offline = true;
             Profile {
                 host: "https://example.invalid".into(),
                 default_project: std::env::var("JIRA_PROJECT")
@@ -734,6 +737,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     if edit && payload == json!({"fields":{}}) && files.paths.is_empty() {
                         return emit(&json!({"changed":false}), cli.compact);
                     }
+                }
+                if !edit && cli.interactive() {
+                    prompts::complete(&p, offline, &mut payload).await?;
                 }
                 let fields = &payload["fields"];
                 if asset_description.is_some_and(|body| fields["description"] != body) {

@@ -52,6 +52,18 @@ struct Cli {
     cmd: Cmd,
 }
 
+impl Cli {
+    fn interactive(&self) -> bool {
+        !self.no_input
+            && !self.json
+            && !self.compact
+            && std::env::var_os("CI").is_none()
+            && std::io::stdin().is_terminal()
+            && std::io::stderr().is_terminal()
+            && std::io::stdout().is_terminal()
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     #[command(external_subcommand)]

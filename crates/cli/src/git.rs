@@ -1,5 +1,5 @@
 use crate::{Cli, Result};
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::process::Command;
 
 fn current_branch() -> Result<String> {
@@ -67,14 +67,7 @@ impl Target {
 }
 
 fn choose(cli: &Cli, options: &[String]) -> Result<String> {
-    if cli.no_input
-        || cli.json
-        || cli.compact
-        || std::env::var_os("CI").is_some()
-        || !std::io::stdin().is_terminal()
-        || !std::io::stderr().is_terminal()
-        || !std::io::stdout().is_terminal()
-    {
+    if !cli.interactive() {
         return Err(format!("Select an issue explicitly: {}", options.join(", ")).into());
     }
     for (i, key) in options.iter().enumerate() {

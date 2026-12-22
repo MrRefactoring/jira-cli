@@ -58,6 +58,14 @@ If the result contains `confirmation_required`, stop.
 Check that the original task stopped.
 Get approval for the new plan ID before you continue.
 
+## Create an issue
+
+Use `--no-input` for scripts.
+Supply the project, issue type, summary and other required fields.
+An interactive preview can read field metadata from Jira.
+An offline preview cannot check all project requirements.
+Do not use `--yes` without approval.
+
 ## Use an issue template
 
 Use `jira issue create --template NAME --dry-run`.
