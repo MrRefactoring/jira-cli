@@ -26,7 +26,11 @@ pub fn cache(cli: &Cli, action: &str) -> Result<Value> {
 }
 pub async fn run(cli: &Cli, action: &Action, no_cache: bool) -> Result<Value> {
     let p = resolve(cli)?;
-    let fields = list(&p, matches!(action, Action::Refresh), no_cache).await?;
+    let lookup = match action {
+        Action::View { name } => Some(name.as_str()),
+        _ => None,
+    };
+    let fields = list(&p, matches!(action, Action::Refresh), no_cache, lookup).await?;
     Ok(match action {
         Action::List { custom } => json!(
             fields

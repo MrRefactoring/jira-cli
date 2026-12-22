@@ -84,6 +84,12 @@ pub fn input(path: &str) -> Result<Value> {
     }
     Ok(serde_json::from_str(&text)?)
 }
+pub fn offline_client() -> Result<jira::Client> {
+    Ok(jira::Client::builder()
+        .host("https://example.invalid")
+        .build()?)
+}
+
 pub fn preview(req: &RequestConfig) -> Value {
     let mut query = serde_json::Map::new();
     for (key, val) in &req.query {
@@ -187,9 +193,7 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
     let c = if let Some(p) = profile {
         p.client(&op.surface)?
     } else {
-        jira::Client::builder()
-            .host("https://example.invalid")
-            .build()?
+        offline_client()?
     };
     let req = generated::request(&c, &op.command, values)?;
     send(

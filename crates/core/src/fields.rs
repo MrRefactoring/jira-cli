@@ -90,7 +90,12 @@ impl Cache {
     }
 }
 
-pub async fn list(p: &Profile, refresh: bool, no_cache: bool) -> Result<Vec<Field>> {
+pub async fn list(
+    p: &Profile,
+    refresh: bool,
+    no_cache: bool,
+    lookup: Option<&str>,
+) -> Result<Vec<Field>> {
     let client = p.client(&p.deployment)?;
     let cache = if no_cache {
         None
@@ -110,7 +115,10 @@ pub async fn list(p: &Profile, refresh: bool, no_cache: bool) -> Result<Vec<Fiel
             let key =
                 json!([p.host, p.deployment, p.profile, account, p.default_project]).to_string();
             let cache = Cache::open()?;
-            if !refresh && let Some(data) = cache.load(&key)? {
+            if !refresh
+                && let Some(data) = cache.load(&key)?
+                && lookup.is_none_or(|name| find(&data, name).is_ok())
+            {
                 return Ok(data);
             }
             Some((cache, key))

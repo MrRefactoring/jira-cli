@@ -216,6 +216,13 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
         resolve(cli)?
     };
     let dc = p.deployment == "dc";
+    let client = || {
+        if cli.dry_run {
+            api::offline_client()
+        } else {
+            p.client(&p.deployment)
+        }
+    };
 
     match action {
         Action::List(args) => {
@@ -229,7 +236,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 args.page_size
                     .map_or(limit.min(100) as u32, NonZeroU32::get),
             );
-            let c = p.client(&p.deployment)?;
+            let c = client()?;
             let cloud = jira::cloud::CloudClient::new(c.clone());
             let server = jira::server::ServerClient::new(c);
             let mut stream = if dc {
@@ -279,7 +286,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             raw,
             flat,
         } => {
-            let c = p.client(&p.deployment)?;
+            let c = client()?;
             let req = if dc {
                 let client = jira::server::ServerClient::new(c.clone());
                 let r = client.issues().get_issue(key);
@@ -361,7 +368,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     args.0.insert(f.name.clone(), payload.clone());
                 }
             }
-            let c = p.client(&p.deployment)?;
+            let c = client()?;
             let req = generated::request(&c, &cmd, args)?;
             api::send(&c, &req, cli.dry_run, false, cli.compact).await
         }
