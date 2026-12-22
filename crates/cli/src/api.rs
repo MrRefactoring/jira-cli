@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 
 fn parser(op: &Operation) -> Command {
     let mut cmd = operation(op).name(format!("jira api {}", op.command));
-    for name in ["dry-run", "yes", "read-only", "json", "compact"] {
+    for name in ["dry-run", "yes", "read-only", "json", "compact", "offline"] {
         cmd = cmd.arg(Arg::new(name).long(name).action(ArgAction::SetTrue));
     }
     cmd.args_override_self(true)
@@ -178,6 +178,9 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
         Err(e) => return Err(e.to_string().into()),
     };
     let dry = cli.dry_run || m.get_flag("dry-run");
+    if !dry && (cli.offline || m.get_flag("offline")) {
+        return Err("Offline API calls require --dry-run".into());
+    }
     let profile = if dry {
         None
     } else {

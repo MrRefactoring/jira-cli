@@ -34,6 +34,8 @@ struct Manual {
     #[arg(long)]
     dry_run: bool,
     #[arg(long)]
+    offline: bool,
+    #[arg(long)]
     json: bool,
     #[arg(long)]
     compact: bool,
@@ -111,6 +113,9 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
     let m = Manual::try_parse_from(args)?;
     let method = Method::from_bytes(m.method.as_bytes())?;
     let dry = cli.dry_run || m.dry_run;
+    if !dry && (cli.offline || m.offline) {
+        return Err("Offline API calls require --dry-run".into());
+    }
     relative_url("https://example.invalid", &m.path)?;
     let p = if dry {
         None

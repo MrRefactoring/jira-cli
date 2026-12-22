@@ -301,7 +301,7 @@ impl Rows {
                 data = json!({"data":data,"meta":meta});
             }
             if self.format == Format::Yaml {
-                serde_yaml_ng::to_writer(std::io::stdout(), &data)?;
+                serde_saphyr::to_io_writer(&mut std::io::stdout(), &data)?;
                 return Ok(());
             }
             return emit(&data, compact);

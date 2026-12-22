@@ -81,7 +81,13 @@ pub fn wire<'a>(cli: &'a Cli, name: &'a str) -> &'a str {
 }
 
 impl Selection {
-    pub fn select(&self, cli: &Cli, list: bool) -> Result<Selected> {
+    pub async fn select(
+        &self,
+        cli: &Cli,
+        list: bool,
+        profile: &crate::Profile,
+    ) -> Result<Selected> {
+        let mut resolver = Resolver::new(cli, profile);
         let names = if let Some(value) = &self.fields {
             value.split(',').map(str::to_owned).collect()
         } else if list {
@@ -134,9 +140,9 @@ impl Selection {
                 if name.is_empty() || name.starts_with('@') {
                     return Err("Expected a field name".into());
                 }
-                let id = wire(cli, name);
+                let id = resolver.id(name).await?;
                 if id == "key"
-                    || selected.wire.iter().any(|f| f == id)
+                    || selected.wire.iter().any(|f| f == &id)
                     || self
                         .exclude_fields
                         .iter()
@@ -146,7 +152,16 @@ impl Selection {
                 }
                 selected.wire.push(id.to_owned());
                 if id != "*all" {
-                    selected.columns.push(name.to_owned());
+                    selected.columns.push(
+                        if name != id
+                            && !cli.project.fields.aliases.contains_key(name)
+                            && name != "type"
+                        {
+                            id.clone()
+                        } else {
+                            name.to_owned()
+                        },
+                    );
                 }
             }
         }
@@ -158,5 +173,101 @@ impl Selection {
             selected.wire.push("key".into());
         }
         Ok(selected)
+    }
+}
+
+pub struct Resolver<'a> {
+    cli: &'a Cli,
+    profile: &'a crate::Profile,
+    fields: Option<Vec<jira_rs_cli_core::fields::Field>>,
+}
+
+impl<'a> Resolver<'a> {
+    pub fn new(cli: &'a Cli, profile: &'a crate::Profile) -> Self {
+        Self {
+            cli,
+            profile,
+            fields: None,
+        }
+    }
+
+    pub async fn id(&mut self, name: &str) -> Result<String> {
+        let id = wire(self.cli, name.trim());
+        if id.is_empty() {
+            return Err("Field name cannot be empty".into());
+        }
+        if id.starts_with(['*', '-'])
+            || id.starts_with("customfield_")
+            || matches!(
+                id,
+                "key"
+                    | "id"
+                    | "summary"
+                    | "description"
+                    | "issuetype"
+                    | "status"
+                    | "priority"
+                    | "project"
+                    | "labels"
+                    | "updated"
+                    | "created"
+                    | "reporter"
+                    | "assignee"
+                    | "creator"
+                    | "resolution"
+                    | "resolutiondate"
+                    | "duedate"
+                    | "fixVersions"
+                    | "versions"
+                    | "components"
+                    | "attachment"
+                    | "comment"
+                    | "environment"
+                    | "parent"
+                    | "subtasks"
+                    | "issuelinks"
+                    | "timeestimate"
+                    | "timeoriginalestimate"
+                    | "timespent"
+                    | "timetracking"
+                    | "worklog"
+                    | "watches"
+                    | "security"
+                    | "votes"
+                    | "progress"
+                    | "aggregateprogress"
+                    | "aggregatetimespent"
+                    | "aggregatetimeestimate"
+                    | "aggregatetimeoriginalestimate"
+                    | "lastViewed"
+                    | "statuscategorychangedate"
+                    | "workratio"
+                    | "thumbnail"
+            )
+        {
+            return Ok(id.to_owned());
+        }
+        if self.fields.is_none() {
+            if self.cli.offline || self.profile.host == "https://example.invalid" {
+                return Err(format!(
+                    "Cannot resolve {name} offline. Use the field ID or configure [fields.aliases]."
+                )
+                .into());
+            }
+            self.fields = Some(list(self.profile, false, false, Some(id)).await?);
+        }
+        Ok(find(self.fields.as_deref().unwrap_or_default(), id)?
+            .id
+            .clone())
+    }
+
+    pub fn kind(&self, id: &str) -> Option<&str> {
+        self.fields
+            .as_ref()?
+            .iter()
+            .find(|f| f.id == id)?
+            .schema
+            .get("type")?
+            .as_str()
     }
 }

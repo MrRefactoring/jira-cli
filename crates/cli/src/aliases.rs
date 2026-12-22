@@ -125,6 +125,8 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
         next.yes |= cli.yes;
         next.dry_run |= cli.dry_run;
         next.read_only |= cli.read_only;
+        next.offline |= cli.offline;
+        next.no_input |= cli.no_input;
         next.compact |= cli.compact;
         next.json |= cli.json;
         next.profile = cli.profile.or(next.profile);

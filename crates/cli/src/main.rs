@@ -1,6 +1,7 @@
 mod aliases;
 mod api;
 mod auth;
+mod changes;
 mod completion;
 mod download;
 mod fields;
@@ -28,6 +29,10 @@ struct Cli {
     config: Option<std::path::PathBuf>,
     #[arg(long, global = true)]
     no_config: bool,
+    #[arg(long, global = true)]
+    offline: bool,
+    #[arg(long, global = true)]
+    no_input: bool,
     #[arg(skip)]
     project: jira_rs_cli_core::project::Project,
     #[arg(long, short = 'p', global = true)]
@@ -188,6 +193,30 @@ fn resolve_profile(cli: &Cli, explicit: Option<&str>) -> Result<Profile> {
 }
 
 async fn run(cli: &Cli) -> Result<()> {
+    if cli.offline
+        && matches!(
+            &cli.cmd,
+            Cmd::Doctor
+                | Cmd::Field { .. }
+                | Cmd::Auth {
+                    action: auth::Action::Status
+                }
+        )
+    {
+        return Err("This command requires a connection".into());
+    }
+    if cli.offline
+        && !cli.dry_run
+        && matches!(
+            &cli.cmd,
+            Cmd::Auth {
+                action: auth::Action::Login { .. }
+            } | Cmd::Issue { .. }
+        )
+        && !matches!(&cli.cmd,Cmd::Issue{action:issues::Action::List(args)} if args.print_jql)
+    {
+        return Err("Use --dry-run or --print-jql in offline mode".into());
+    }
     let v = match &cli.cmd {
         Cmd::External(_) => unreachable!(),
         Cmd::Alias { action } => aliases::manage(cli, action)?,

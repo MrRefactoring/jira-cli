@@ -326,7 +326,7 @@ fn filters_stream_or_aggregate_before_formatting() {
         ]),
         "summary,key\ndemo,T-1\nnext,T-2\n"
     );
-    let yaml: Value = serde_yaml_ng::from_str(&run(&["--yaml", "--with-meta"])).unwrap();
+    let yaml: Value = serde_saphyr::from_str(&run(&["--yaml", "--with-meta"])).unwrap();
     assert_eq!(yaml["meta"]["count"], 2);
     assert_eq!(yaml["data"][0]["key"], "T-1");
     server.join().unwrap();
@@ -477,4 +477,54 @@ fn manual_requests_validate_destination_fields_and_confirmation() {
         )["error"]["code"],
         "CONFIRMATION_REQUIRED"
     );
+}
+
+#[test]
+fn field_edits_preserve_native_operations_for_both_deployments() {
+    for deployment in ["dc", "cloud"] {
+        let r = exec(
+            cli().env("JIRA_TYPE", deployment).args([
+                "issue",
+                "edit",
+                "T-1",
+                "--add",
+                "labels=backend",
+                "--remove",
+                "labels=legacy",
+                "--add",
+                "components=API",
+                "--clear",
+                "assignee",
+                "--field-json",
+                r#"customfield_10={"id":"42"}"#,
+                "--dry-run",
+                "--offline",
+            ]),
+            0,
+        );
+        assert_eq!(
+            r["body"]["update"]["labels"],
+            json!([{"add":"backend"},{"remove":"legacy"}])
+        );
+        assert_eq!(
+            r["body"]["update"]["components"],
+            json!([{"add":{"name":"API"}}])
+        );
+        assert_eq!(r["body"]["fields"]["customfield_10"], json!({"id":"42"}));
+        assert!(r["body"]["fields"].get("assignee").unwrap().is_null());
+    }
+    let fail = exec(
+        cli().args([
+            "issue",
+            "edit",
+            "T-1",
+            "--add",
+            "labels=bug",
+            "--clear",
+            "labels",
+            "--dry-run",
+        ]),
+        2,
+    );
+    assert_eq!(fail["error"]["code"], "INVALID_ARGUMENTS");
 }

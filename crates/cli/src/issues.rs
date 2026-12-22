@@ -47,8 +47,8 @@ pub struct Change {
     kind: Option<String>,
     #[arg(long)]
     priority: Option<String>,
-    #[arg(long = "field")]
-    fields: Vec<String>,
+    #[command(flatten)]
+    updates: crate::changes::Updates,
     #[arg(long)]
     input: Option<String>,
 }
@@ -73,7 +73,7 @@ pub struct List {
     #[arg(long)]
     unresolved: bool,
     #[arg(long)]
-    print_jql: bool,
+    pub print_jql: bool,
     #[command(flatten)]
     selection: fields::Selection,
     #[command(flatten)]
@@ -218,7 +218,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 writeln!(std::io::stdout(), "{jql}")?;
                 return Ok(());
             }
-            let selected = args.selection.select(cli, true)?;
+            let selected = args.selection.select(cli, true, &p).await?;
             let (offset, limit) = args.window.bounds(100)?;
             let size = i64::from(
                 args.window
@@ -285,7 +285,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             flat,
         } => {
             let c = client()?;
-            let fields = selection.select(cli, false)?.wire;
+            let fields = selection.select(cli, false, &p).await?.wire;
             let req = if dc {
                 let client = jira::server::ServerClient::new(c.clone());
                 let r = client.issues().get_issue(key);
@@ -345,16 +345,18 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             } else if !edit && let Some(v) = &p.default_project {
                 fields.entry("project").or_insert(json!({"key":v}));
             }
-            for pair in &change.fields {
-                let (key, value) = pair.split_once('=').ok_or("Use --field key=value")?;
-                fields.insert(
-                    fields::wire(cli, key).into(),
-                    serde_json::from_str(value).unwrap_or_else(|_| json!(value)),
-                );
-            }
+            let issue_key = match action {
+                Action::Edit { key, .. } => Some(key.as_str()),
+                _ => None,
+            };
+            change
+                .updates
+                .apply(cli, &p, issue_key, &mut payload)
+                .await?;
+            let fields = &payload["fields"];
             if !edit {
                 for key in ["project", "issuetype", "summary"] {
-                    if !fields.contains_key(key) {
+                    if fields.get(key).is_none_or(Value::is_null) {
                         return Err(format!("Missing {key}").into());
                     }
                 }
@@ -371,7 +373,8 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 }
             }
             let c = client()?;
-            let req = generated::request(&c, &cmd, args)?;
+            let mut req = generated::request(&c, &cmd, args)?;
+            req.body = Some(jira::core::Body::Json(payload));
             api::send(&c, &req, cli.dry_run, false, cli.compact).await
         }
     }

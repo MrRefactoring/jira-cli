@@ -92,7 +92,10 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<Value> {
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line)?;
                     line.trim_end().to_owned()
-                } else if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                } else if !cli.no_input
+                    && std::io::stdin().is_terminal()
+                    && std::io::stderr().is_terminal()
+                {
                     rpassword::prompt_password(format!("Token for {}: ", p.host))?
                 } else {
                     return Err("Pass --with-token and supply the token on stdin".into());
