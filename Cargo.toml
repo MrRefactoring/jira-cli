@@ -16,7 +16,7 @@ unsafe_code = "forbid"
 jira = { version = "=0.6.0", features = ["cloud","server","admin","agile","assets","assets-server","service-desk","service-desk-server","teams","user-management","user-provisioning"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros","rt"] }
+tokio = { version = "1", features = ["macros","rt","time"] }
 jira-rs-cli-api = { path = "crates/api", version = "=0.1.0" }
 jira-rs-cli-core = { path = "crates/core", version = "=0.1.0" }
 

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::num::NonZeroU32;
 
+mod movement;
 #[derive(Subcommand)]
 pub enum Action {
     #[command(visible_aliases=["v","get"],about="Show an issue by key or ID")]
@@ -29,6 +30,8 @@ pub enum Action {
         about = "Create an issue with fields or a JSON document"
     )]
     Create(Change),
+    #[command(about = "Move one Cloud issue to a project and issue type")]
+    Move(movement::Move),
     #[command(about = "Update an issue with fields or a JSON document")]
     Edit {
         key: String,
@@ -212,6 +215,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
     };
 
     match action {
+        Action::Move(args) => args.run(cli, &p).await,
         Action::List(args) => {
             let jql = args.query(p.default_project.as_ref(), cli.project.issue.jql.as_ref())?;
             if args.print_jql {

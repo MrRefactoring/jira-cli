@@ -90,6 +90,21 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Edit and move issues
+
+Use `--field` for a named value and `--field-json` for an exact JSON value. Pass a field ID when the name is ambiguous. Use `--add` and `--remove` for native Jira operations. Only use `--read-modify-write` if the field requires replacing a collection. Concurrent changes to the collection can be lost.
+
+```sh
+jira issue edit QA-1 --add labels=triage --remove labels=stale --dry-run
+jira issue edit QA-1 --field-json 'customfield_10042=5' --clear priority --dry-run
+jira issue move QA-1 --project OPS --type 10002 --dry-run
+jira issue move QA-1 --project OPS --type 10002 --yes
+```
+
+Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-bulk-operations/). Supply the destination issue type ID. For a subtask destination, add `--parent OPS-3`. The preview shows `inferSubtaskTypeDefault: false` by default. Jira may require manual subtask mapping. Add `--include-subtasks` only if Jira can move the subtasks and choose their destination type.
+
+The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
+
 ## API pagination
 
 By default, generated commands return one Jira response. For the 215 operations with pagination metadata, use `--all`, `--limit`, `--offset` or `--paginate OFFSET:LIMIT` to collect items. Use `--pages` to preserve whole response envelopes. With `--pages`, limits stop at page boundaries. The native `limit` and `offset` parameters on these operations use `--api-limit` and `--api-offset`. Use `--page-size` if the endpoint supports it.

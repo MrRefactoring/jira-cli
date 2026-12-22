@@ -528,3 +528,111 @@ fn field_edits_preserve_native_operations_for_both_deployments() {
     );
     assert_eq!(fail["error"]["code"], "INVALID_ARGUMENTS");
 }
+
+#[test]
+fn move_limits_implicit_subtasks_and_blocks_dc() {
+    let args = [
+        "issue",
+        "move",
+        "QA-1",
+        "--project",
+        "OPS",
+        "--type",
+        "10002",
+        "--parent",
+        "OPS-3",
+    ];
+    for include in [false, true] {
+        let mut c = cli();
+        c.args(args).args(["--dry-run", "--offline"]);
+        if include {
+            c.arg("--include-subtasks");
+        }
+        let result = exec(&mut c, 0);
+        let mapping = &result["body"]["targetToSourcesMapping"]["OPS,10002,OPS-3"];
+        assert_eq!(mapping["issueIdsOrKeys"], json!(["QA-1"]));
+        assert_eq!(mapping["inferSubtaskTypeDefault"], include);
+    }
+    let dc = exec(
+        cli()
+            .env("JIRA_HOST", "https://example.invalid/jira")
+            .env("JIRA_TYPE", "dc")
+            .args(args)
+            .arg("--yes"),
+        14,
+    );
+    assert_eq!(dc["error"]["code"], "UNSUPPORTED");
+    assert!(
+        dc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("https://example.invalid/jira/browse/QA-1")
+    );
+    exec(
+        cli().env("JIRA_HOST", "https://example.invalid").args(args),
+        13,
+    );
+}
+
+#[test]
+fn move_submits_once_and_tracks_the_same_task() {
+    for (status, code) in [
+        (json!({"status":"COMPLETE"}), 0),
+        (
+            json!({"status":"COMPLETE","failedAccessibleIssues":{"QA-1":["test"]}}),
+            10,
+        ),
+        (json!({"status":"FAILED"}), 15),
+        (
+            json!({"status":"COMPLETE","invalidOrInaccessibleIssueCount":1}),
+            10,
+        ),
+        (json!(null), 0),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let no_wait = status.is_null();
+        let server = std::thread::spawn(move || {
+            let mut replies = vec![json!({"taskId":"321"})];
+            if !no_wait {
+                if code == 0 {
+                    replies.push(json!({"status":"RUNNING"}));
+                }
+                replies.push(status);
+            }
+            for (i, payload) in replies.into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                let line = lines.next().unwrap().unwrap();
+                assert!(line.starts_with(if i == 0 {
+                    "POST /rest/api/3/bulk/issues/move "
+                } else {
+                    "GET /rest/api/3/bulk/queue/321 "
+                }));
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.to_string().len(),payload).unwrap();
+            }
+        });
+        let mut c = cli();
+        c.env("JIRA_HOST", host).args([
+            "issue",
+            "move",
+            "QA-1",
+            "--project",
+            "OPS",
+            "--type",
+            "10002",
+            "--yes",
+        ]);
+        if no_wait {
+            c.arg("--no-wait");
+        }
+        let result = exec(&mut c, code);
+        if code == 0 {
+            assert_eq!(result["taskId"], "321");
+        } else {
+            assert!(result["error"]["message"].as_str().unwrap().contains("321"));
+        }
+        server.join().unwrap();
+    }
+}
