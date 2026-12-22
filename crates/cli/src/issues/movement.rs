@@ -10,7 +10,8 @@ use std::time::Duration;
 
 #[derive(Args)]
 pub struct Move {
-    key: String,
+    #[command(flatten)]
+    target: crate::git::Target,
     #[arg(long, value_name = "KEY_OR_ID")]
     project: String,
     #[arg(long = "type", value_name = "ISSUE_TYPE_ID")]
@@ -31,10 +32,8 @@ pub struct Move {
 
 impl Move {
     pub async fn run(&self, cli: &Cli, p: &Profile) -> Result<()> {
-        for id in [&self.key, &self.project]
-            .into_iter()
-            .chain(self.parent.iter())
-        {
+        let key = self.target.resolve(cli, true)?;
+        for id in [&key, &self.project].into_iter().chain(self.parent.iter()) {
             if id.is_empty()
                 || !id
                     .bytes()
@@ -50,7 +49,7 @@ impl Move {
                 format!(
                     "Move this issue manually in Jira: {}/browse/{}",
                     p.host.trim_end_matches('/'),
-                    self.key
+                    key
                 ),
             )
             .into());
@@ -73,7 +72,7 @@ impl Move {
             infer_field_defaults: true,
             infer_status_defaults: true,
             infer_subtask_type_default: self.include_subtasks,
-            issue_ids_or_keys: Some(vec![self.key.clone()]),
+            issue_ids_or_keys: Some(vec![key]),
             ..Default::default()
         };
         let request = bulk

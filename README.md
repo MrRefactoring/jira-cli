@@ -90,6 +90,18 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Git context
+
+On `feature/OPS-42-login`, `jira issue view` reads OPS-42. An explicit key always takes precedence. Use uppercase project keys in the branch name. When the branch contains multiple keys, select one in the terminal. In CI, JSON output or `--no-input` mode, pass the desired key explicitly.
+
+Changes require a key or `--from-branch`. The `--yes` flag confirms a change after target selection.
+
+```sh
+jira issue view
+jira issue edit --from-branch --add labels=triage --dry-run
+jira issue move --from-branch --project OPS --type 10002 --dry-run
+```
+
 ## Edit and move issues
 
 Use `--field` for a named value and `--field-json` for an exact JSON value. Pass a field ID when the name is ambiguous. Use `--add` and `--remove` for native Jira operations. Only use `--read-modify-write` if the field requires replacing a collection. Concurrent changes to the collection can be lost.
@@ -106,6 +118,8 @@ Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/
 The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
 
 ## API pagination
+
+For one JSON response, `--jq` receives the original response object. For example, `jira api cloud issues get QA-1 --jq '.fields.summary' -r` prints the summary. When pagination selects items, `--jq` receives the collection and `--jq-each` processes each item.
 
 By default, generated commands return one Jira response. For the 215 operations with pagination metadata, use `--all`, `--limit`, `--offset` or `--paginate OFFSET:LIMIT` to collect items. Use `--pages` to preserve whole response envelopes. With `--pages`, limits stop at page boundaries. The native `limit` and `offset` parameters on these operations use `--api-limit` and `--api-offset`. Use `--page-size` if the endpoint supports it.
 

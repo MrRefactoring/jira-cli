@@ -654,3 +654,42 @@ fn move_submits_once_and_tracks_the_same_task() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn branch_context_requires_opt_in_for_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    git(&["init", "-q", "-b", "feature/OPS-42-login"]);
+    let run = |cmd: &str, code| {
+        exec(
+            cli()
+                .current_dir(dir.path())
+                .args(["--no-config", "--dry-run"])
+                .args(cmd.split_whitespace()),
+            code,
+        )
+    };
+    assert_eq!(run("issue view", 0)["path"], "/rest/api/3/issue/OPS-42");
+    run("issue edit --summary demo --yes", 2);
+    assert_eq!(
+        run("issue edit --from-branch --summary demo", 0)["path"],
+        "/rest/api/3/issue/OPS-42"
+    );
+    git(&["symbolic-ref", "HEAD", "refs/heads/OPS-42-and-DEV-7"]);
+    let res = run("issue view --no-input", 2);
+    assert!(res.to_string().contains("OPS-42, DEV-7"));
+    assert_eq!(
+        run("issue view QA-77", 0)["path"],
+        "/rest/api/3/issue/QA-77"
+    );
+}

@@ -6,6 +6,7 @@ mod completion;
 mod download;
 mod fields;
 mod filter;
+mod git;
 mod issues;
 mod manual;
 mod output;

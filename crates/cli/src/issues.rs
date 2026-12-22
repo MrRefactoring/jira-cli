@@ -12,7 +12,8 @@ mod movement;
 pub enum Action {
     #[command(visible_aliases=["v","get"],about="Show an issue by key or ID")]
     View {
-        key: String,
+        #[command(flatten)]
+        target: crate::git::Target,
         #[command(flatten)]
         selection: fields::Selection,
         #[arg(long)]
@@ -34,7 +35,8 @@ pub enum Action {
     Move(movement::Move),
     #[command(about = "Update an issue with fields or a JSON document")]
     Edit {
-        key: String,
+        #[command(flatten)]
+        target: crate::git::Target,
         #[command(flatten)]
         change: Change,
     },
@@ -283,11 +285,12 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             rows.finish(cli.compact, &p)
         }
         Action::View {
-            key,
+            target,
             selection,
             raw,
             flat,
         } => {
+            let key = target.resolve(cli, false)?;
             let c = client()?;
             let fields = selection.select(cli, false, &p).await?.wire;
             let req = if dc {
@@ -313,7 +316,11 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             emit(&normalize(c.send_raw(&req).await?, *flat, cli), cli.compact)
         }
         Action::Create(change) | Action::Edit { change, .. } => {
-            let edit = matches!(action, Action::Edit { .. });
+            let issue_key = match action {
+                Action::Edit { target, .. } => Some(target.resolve(cli, true)?),
+                _ => None,
+            };
+            let edit = issue_key.is_some();
             let cmd = format!(
                 "{} issues {}",
                 p.deployment,
@@ -349,13 +356,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             } else if !edit && let Some(v) = &p.default_project {
                 fields.entry("project").or_insert(json!({"key":v}));
             }
-            let issue_key = match action {
-                Action::Edit { key, .. } => Some(key.as_str()),
-                _ => None,
-            };
             change
                 .updates
-                .apply(cli, &p, issue_key, &mut payload)
+                .apply(cli, &p, issue_key.as_deref(), &mut payload)
                 .await?;
             let fields = &payload["fields"];
             if !edit {
@@ -368,7 +371,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             let mut args = generated::Args::default();
             for f in &op.fields {
                 if f.location == "path"
-                    && let Action::Edit { key, .. } = action
+                    && let Some(key) = &issue_key
                 {
                     args.0.insert(f.name.clone(), json!(key));
                 }
