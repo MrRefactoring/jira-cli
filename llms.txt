@@ -66,6 +66,13 @@ An interactive preview can read field metadata from Jira.
 An offline preview cannot check all project requirements.
 Do not use `--yes` without approval.
 
+## Open Jira
+
+Use `--open` only if the user wants to open the browser.
+Use it with `issue view`, `issue list` or `issue create`.
+With `issue create`, the CLI saves the issue first.
+If the browser fails to start, do not create the issue again.
+
 ## Use an issue template
 
 Use `jira issue create --template NAME --dry-run`.

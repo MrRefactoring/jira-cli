@@ -14,10 +14,13 @@ mod prompts;
 mod templates;
 mod text;
 mod uploads;
+mod web;
 #[derive(Subcommand)]
 pub enum Action {
     #[command(visible_aliases=["v","get"],about="Show an issue by key or ID")]
     View {
+        #[arg(long,conflicts_with_all=["raw","flat"],help="Open this issue in the browser")]
+        open: bool,
         #[command(flatten)]
         target: crate::git::Target,
         #[command(flatten)]
@@ -37,6 +40,8 @@ pub enum Action {
         about = "Create an issue with fields or a JSON document"
     )]
     Create {
+        #[arg(long, help = "Open the created issue after all changes succeed")]
+        open: bool,
         #[command(flatten)]
         change: Box<Change>,
         #[arg(long)]
@@ -162,6 +167,12 @@ pub struct Change {
 
 #[derive(Args)]
 pub struct List {
+    #[arg(
+        long,
+        conflicts_with = "print_jql",
+        help = "Open this search in the browser"
+    )]
+    open: bool,
     text: Option<String>,
     #[arg(long, short = 'q')]
     jql: Option<String>,
@@ -302,6 +313,13 @@ pub fn transition(
             .into(),
         ),
     )
+}
+
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
 impl Action {
@@ -512,6 +530,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
         }
         Action::List(args) => {
             let jql = args.query(p.default_project.as_ref(), cli.project.issue.jql.as_ref())?;
+            if args.open {
+                return web::search(cli, &p, &jql);
+            }
             if args.print_jql {
                 writeln!(std::io::stdout(), "{jql}")?;
                 return Ok(());
@@ -577,12 +598,16 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             rows.finish(cli.compact, &p)
         }
         Action::View {
+            open,
             target,
             selection,
             raw,
             flat,
         } => {
             let key = target.resolve(cli, false)?;
+            if *open {
+                return web::browse(cli, &p, &key);
+            }
             let c = client()?;
             let fields = selection.select(cli, false, &p).await?.wire;
             let req = if dc {
@@ -776,22 +801,31 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 {
                     editor.check(&p, key).await?;
                 }
-                let Some(upload) = upload else {
-                    return api::send(&c, &req, cli.dry_run, false, cli.compact).await;
-                };
+                let open = matches!(action, Action::Create { open: true, .. });
                 if cli.dry_run {
                     let mut preview = api::preview(&req);
-                    preview["upload"] = upload.preview();
-                    if let Some(assets) = assets {
-                        let body = json!({"fields":{"description":assets.preview()?}});
-                        preview["afterUpload"] = json!({"method":"PUT","body":body});
+                    if open {
+                        preview["openInBrowser"] = json!(true);
+                    }
+                    if let Some(upload) = upload {
+                        preview["upload"] = upload.preview();
+                        if let Some(assets) = assets {
+                            let body = json!({"fields":{"description":assets.preview()?}});
+                            preview["afterUpload"] = json!({"method":"PUT","body":body});
+                        }
                     }
                     return emit(&preview, cli.compact);
                 }
-                let result = c.send_raw(&req).await?;
-                upload
-                    .after_change(cli, &p, result, issue_key.as_deref(), assets)
-                    .await
+                let mut result = c.send_raw(&req).await?;
+                if let Some(upload) = upload {
+                    result = upload
+                        .after_change(&p, result, issue_key.as_deref(), assets)
+                        .await?;
+                }
+                if open {
+                    web::created(&p, &result)?;
+                }
+                emit(&result, cli.compact)
             }
             .await;
             match editor {

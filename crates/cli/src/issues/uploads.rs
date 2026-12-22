@@ -1,4 +1,4 @@
-use crate::{Cli, Failure, Profile, Result, api, emit};
+use crate::{Cli, Failure, Profile, Result, api};
 use clap::Args;
 use reqwest::{
     Method,
@@ -172,12 +172,11 @@ impl Upload {
     }
     pub async fn after_change(
         self,
-        cli: &Cli,
         p: &Profile,
         result: Value,
         existing: Option<&str>,
         assets: Option<super::assets::Assets>,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         let key = result["key"]
             .as_str()
             .or(existing)
@@ -208,9 +207,6 @@ impl Upload {
                 )
             })?;
         }
-        emit(
-            &json!({"key":key,"issue":result,"attachments":attachments}),
-            cli.compact,
-        )
+        Ok(json!({"key":key,"issue":result,"attachments":attachments}))
     }
 }

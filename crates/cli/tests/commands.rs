@@ -1530,3 +1530,115 @@ labels=["regression","{{component}}"]
         assert_eq!(run("cloud", &args, 12)["error"]["code"], "CONFIGURATION");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn browser_opens_saved_issues_only_after_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("opened");
+    let launcher = dir.path().join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    std::fs::write(
+        &launcher,
+        "#!/bin/sh\n[ \"$#\" = 1 ] || exit 2\nprintf '%s' \"$1\" > opened\nexit \"$STATUS\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}/jira", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let create = "POST /jira/rest/api/2/issue ";
+        for (path, code, data) in [
+            (create, 400, json!({})),
+            (create, 200, json!({"key":"QA-1"})),
+            (create, 200, json!({"key":"QA-2"})),
+            (create, 200, json!({"id":"99"})),
+            (
+                "GET /jira/rest/api/2/attachment/meta ",
+                200,
+                json!({"enabled":true,"uploadLimit":100}),
+            ),
+            (create, 200, json!({"key":"QA-4"})),
+            (
+                "POST /jira/rest/api/2/issue/QA-4/attachments ",
+                400,
+                json!({}),
+            ),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_request(&socket, path);
+            write!(socket,"HTTP/1.1 {code} Response\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], status: &str, code| {
+        exec(
+            cli()
+                .current_dir(dir.path())
+                .env("PATH", dir.path())
+                .env("STATUS", status)
+                .env("JIRA_HOST", &host)
+                .env("JIRA_TYPE", "dc")
+                .arg("issue")
+                .args(args)
+                .arg("--open"),
+            code,
+        )
+    };
+    let create = [
+        "create",
+        "--type",
+        "Task",
+        "--project",
+        "QA",
+        "--summary",
+        "Demo",
+        "--yes",
+    ];
+    for cmd in ["create", "view", "list"] {
+        let error = cli()
+            .args(["issue", cmd, "--web", "--dry-run"])
+            .output()
+            .unwrap();
+        assert_eq!(error.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&error.stderr).contains("--web"));
+    }
+    let mut preview = create;
+    preview[7] = "--dry-run";
+    assert_eq!(run(&preview, "0", 0)["openInBrowser"], true);
+    run(&create, "0", 7);
+    assert!(!log.exists());
+    assert_eq!(run(&create, "0", 0)["key"], "QA-1");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("{host}/browse/QA-1")
+    );
+    let error = run(&create, "1", 10);
+    assert!(error["error"]["message"].as_str().unwrap().contains("QA-2"));
+    std::fs::remove_file(&log).unwrap();
+    run(&create, "0", 10);
+    std::fs::write(dir.path().join("sample.txt"), b"test").unwrap();
+    let mut upload = create.to_vec();
+    upload.extend(["--attach", "sample.txt"]);
+    let partial = run(&upload, "0", 10);
+    assert!(
+        partial["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("QA-4")
+    );
+    assert!(!log.exists());
+    server.join().unwrap();
+    run(&["view", "QA-3"], "0", 0);
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("{host}/browse/QA-3")
+    );
+    let result = run(&["list", "--jql", "summary ~ \"a & b\""], "0", 0);
+    let search = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(result["url"], search);
+    assert!(search.starts_with(&format!("{host}/issues/?jql=")) && search.contains("%26"));
+}

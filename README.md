@@ -90,6 +90,18 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Open Jira in a browser
+
+```sh
+jira issue view OPS-42 --open
+jira issue list --project OPS --unresolved --open
+jira issue create --project OPS --type Task --summary "Check login" --open --dry-run
+```
+
+With `--open`, view opens the issue and list opens the search with the same JQL. The CLI returns the browser URL for these two commands. A dry run shows the intended action without starting the browser.
+
+On creation, replace `--dry-run` with `--yes` after review. The CLI creates the issue through the API and waits for attachments and description updates before it asks the system browser to open the saved issue. If the browser launcher fails, the CLI exits with code 10 and reports the issue URL. Open the link manually. Do not repeat creation.
+
 ## Answer required fields in a terminal
 
 ```sh

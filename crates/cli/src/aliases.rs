@@ -138,6 +138,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
                             | "--overwrite"
                             | "--upload-assets"
                             | "--editor"
+                            | "--open"
                             | "--allow-lossy"
                             | "--body-file"
                             | "--description-file"

@@ -84,18 +84,16 @@ async fn wait(cloud: &CloudClient, id: &str) -> Result<Value> {
         })?
 }
 
-fn valid(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-}
-
 impl Move {
     fn destination(&self) -> Result<String> {
         let project = self.project.as_deref().ok_or("Pass --project")?;
         let kind = self.kind.ok_or("Pass --type ISSUE_TYPE_ID")?;
-        if !valid(project) || self.parent.as_deref().is_some_and(|s| !valid(s)) {
+        if !super::valid_identifier(project)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|s| !super::valid_identifier(s))
+        {
             return Err("Expected a Jira key or ID".into());
         }
         let mut target = format!("{project},{kind}");
@@ -112,7 +110,7 @@ impl Move {
         } else {
             Some(self.target.resolve(cli, true)?)
         };
-        if key.as_deref().is_some_and(|s| !valid(s)) {
+        if key.as_deref().is_some_and(|s| !super::valid_identifier(s)) {
             return Err("Expected a Jira key or ID".into());
         }
         if p.deployment == "dc" {
