@@ -1,0 +1,34 @@
+{
+  "name": "@jira.js/cli",
+  "version": "0.1.0",
+  "description": "Jira CLI for developers, automation and AI agents",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MrRefactoring/jira-cli.git",
+    "directory": "npm"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "jira": "bin/jira.cjs",
+    "jrs": "bin/jira.cjs"
+  },
+  "files": [
+    "bin"
+  ],
+  "optionalDependencies": {
+    "@jira.js/cli-darwin-arm64": "0.1.0",
+    "@jira.js/cli-darwin-x64": "0.1.0",
+    "@jira.js/cli-linux-arm64-gnu": "0.1.0",
+    "@jira.js/cli-linux-arm64-musl": "0.1.0",
+    "@jira.js/cli-linux-x64-gnu": "0.1.0",
+    "@jira.js/cli-linux-x64-musl": "0.1.0",
+    "@jira.js/cli-win32-arm64": "0.1.0",
+    "@jira.js/cli-win32-x64": "0.1.0"
+  },
+  "scripts": {
+    "test": "node smoke.mjs"
+  }
+}

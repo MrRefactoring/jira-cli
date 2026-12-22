@@ -26,3 +26,7 @@ jobs:
       - run: cargo build --locked --release --bins
       - run: target/release/jira api cloud issues get TEST-1 --dry-run
       - run: target/release/jrs schema dc issues get
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm --prefix npm test

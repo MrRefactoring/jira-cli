@@ -20,7 +20,7 @@ target/release/jira issue create --project DEMO --type Task --summary "First iss
 target/release/jira issue list --assignee @me --status "To Do,Done" --print-jql
 ```
 
-The generated catalog covers 1,533 operations across 11 surfaces in [jira 0.6.0](https://crates.io/crates/jira/0.6.0). Each command builds a typed SDK request. This count measures catalog coverage. Only a subset of operations has been tested against live Jira.
+The generated catalog covers 1,533 operations across 11 surfaces in [jira 0.6.0](https://crates.io/crates/jira/0.6.0). Each command builds a typed SDK request. This count measures catalog coverage. Offline tests check the HTTP method and path of all 722 GET operations. Only a subset of operations has been tested against live Jira.
 
 Use `jira init --profile demo --type dc --host https://jira.example.org --project DEMO --read-only` for a read-only Data Center profile. Use `jira doctor -p demo` to check the connection. For headless environments set `JIRA_HOST` and `JIRA_TYPE` (`cloud` or `dc`). Supply credentials only to the intended process and site. Never put tokens in arguments, TOML or a project repository.
 
@@ -54,6 +54,8 @@ Run `cargo test --locked --workspace`. To regenerate, use [apis-code-gen](https:
 
 Use `jira auth login -p demo` to verify an existing profile and save its credential in the operating system store. Supply a Data Center PAT or use a Cloud account with an email in the profile. Use `--with-token` for standard input. Run `jira auth logout -p demo` to remove the saved credential. The CLI has no plaintext fallback. For automation, use an isolated environment with `JIRA_HOST`, `JIRA_TYPE` and the credentials for that site.
 
-Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs.
+Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. If a cached lookup fails, `field view` refreshes the catalog once. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs.
 
 For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).
+
+See [distribution rehearsal](docs/distribution.md) for a local npm installation test. The npm packages are not published.
