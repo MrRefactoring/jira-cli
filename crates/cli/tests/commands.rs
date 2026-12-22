@@ -763,3 +763,109 @@ fn start_reads_summary_then_switches_before_transition() {
     server.join().unwrap();
     assert_eq!(run("status", 0)["issues"], json!(["OPS-42"]));
 }
+
+#[test]
+fn move_plan_resumes_tracking_without_repeating_search_or_submission() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let ids = (1..=1001)
+            .map(|id| json!({"id":id.to_string()}))
+            .collect::<Vec<_>>();
+        let me = json!({"accountId":"fixture"});
+        let myself = "GET /rest/api/3/myself ";
+        let submit = "POST /rest/api/3/bulk/issues/move ";
+        let progress = "GET /rest/api/3/bulk/queue/321 ";
+        for (request, payload) in [
+            (myself, me.clone()),
+            (
+                "GET /rest/api/3/search/jql?",
+                json!({"issues":ids,"isLast":true}),
+            ),
+            (myself, json!({"accountId":"different"})),
+            (myself, me.clone()),
+            (submit, json!({"taskId":"321"})),
+            (progress, Value::Null),
+            (myself, me.clone()),
+            (
+                progress,
+                json!({"status":"COMPLETE","processedAccessibleIssues":(1..=1000).collect::<Vec<_>>()}),
+            ),
+            (submit, json!({"taskId":"322"})),
+            (
+                "GET /rest/api/3/bulk/queue/322 ",
+                json!({"status":"COMPLETE","processedAccessibleIssues":[1001]}),
+            ),
+            (myself, me),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(request), "{line} expected {request}");
+            let mut size = 0;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = len.trim().parse().unwrap();
+                }
+            }
+            if request == submit {
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                let mapping = &parsed["targetToSourcesMapping"]["OPS,10002"];
+                assert_eq!(mapping["inferSubtaskTypeDefault"], false);
+                let ids = &mapping["issueIdsOrKeys"];
+                if payload["taskId"] == "321" {
+                    assert_eq!(ids.as_array().unwrap().len(), 1000);
+                } else {
+                    assert_eq!(ids, &json!(["1001"]));
+                }
+            }
+            if payload.is_null() {
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.to_string().len(),payload).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(args),
+            code,
+        )
+    };
+    let plan = run(
+        &[
+            "issue",
+            "move",
+            "--project",
+            "OPS",
+            "--type",
+            "10002",
+            "--jql",
+            "project = QA",
+            "--all",
+        ],
+        0,
+    );
+    assert_eq!(plan["count"], 1001);
+    let id = plan["planId"].as_str().unwrap();
+    let apply = ["issue", "move", "--apply-plan", id, "--yes"];
+    run(&apply[..4], 13);
+    run(&apply, 5);
+    run(&apply, 9);
+    assert_eq!(run(&["plan"], 0)[0]["taskId"], "321");
+    assert_eq!(run(&apply, 0)["done"], 1001);
+    assert_eq!(run(&apply, 0)["status"], "complete");
+    assert_eq!(run(&["plan", "--clear", id, "--yes"], 0)["removed"], 1);
+    server.join().unwrap();
+}

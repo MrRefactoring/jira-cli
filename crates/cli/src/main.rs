@@ -85,6 +85,11 @@ enum Cmd {
     Capabilities,
     #[command(about = "Show the current Git branch and Jira issue keys")]
     Status,
+    #[command(about = "List local plans or clear one with --clear ID --yes")]
+    Plan {
+        #[arg(long, value_name = "ID")]
+        clear: Option<String>,
+    },
     #[command(about = "Run a generated SDK operation", disable_help_flag = true)]
     Api {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -223,6 +228,19 @@ async fn run(cli: &Cli) -> Result<()> {
     let v = match &cli.cmd {
         Cmd::External(_) => unreachable!(),
         Cmd::Status => git::status()?,
+        Cmd::Plan { clear } => {
+            let plans = jira_rs_cli_core::plans::Plans::open()?;
+            if let Some(id) = clear {
+                jira_rs_cli_core::guard(false, "DELETE", cli.yes, cli.dry_run)?;
+                if cli.dry_run {
+                    json!({"clear":id})
+                } else {
+                    json!({"removed":plans.clear(id)?})
+                }
+            } else {
+                plans.list()?
+            }
+        }
         Cmd::Alias { action } => aliases::manage(cli, action)?,
         Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
         Cmd::Cache { action } => fields::cache(cli, action)?,

@@ -128,6 +128,22 @@ Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/
 
 The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
 
+### Plan a Cloud move by JQL
+
+```sh
+jira issue move --jql 'project = QA ORDER BY key' --limit 50 --project OPS --type 10002
+jira plan
+jira issue move --apply-plan PLAN_ID --dry-run
+jira issue move --apply-plan PLAN_ID --yes
+jira plan --clear PLAN_ID --yes
+```
+
+Replace `PLAN_ID` with the returned `planId`. Use `--all` instead of `--limit` to select every matching issue. The first command saves the exact issue IDs and destination for 24 hours. Adding `--dry-run` to that command previews the selection without saving a plan. Automatic subtask moves are disabled for plans.
+
+Apply with the same site, profile and Cloud account. The CLI uses the saved IDs and sends up to 1,000 per batch. It checks the IDs returned by Jira before starting another batch. A failed check stops the operation. Run the same apply command to resume polling a known task. Review Jira manually if a submission has no task ID.
+
+`state.db` lives beside `config.toml`. It stores the plan locally in SQLite. Protect this directory as user data. The CLI clears change values after successful completion or when it next opens the database after expiration. It keeps IDs and progress until you clear the plan. Clearing a local plan does not cancel work on Jira.
+
 ## API pagination
 
 For one JSON response, `--jq` receives the original response object. For example, `jira api cloud issues get QA-1 --jq '.fields.summary' -r` prints the summary. When pagination selects items, `--jq` receives the collection and `--jq-each` processes each item.

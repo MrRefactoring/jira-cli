@@ -13,9 +13,9 @@ pub struct Move {
     #[command(flatten)]
     target: crate::git::Target,
     #[arg(long, value_name = "KEY_OR_ID")]
-    project: String,
+    project: Option<String>,
     #[arg(long = "type", value_name = "ISSUE_TYPE_ID")]
-    kind: std::num::NonZeroU64,
+    kind: Option<std::num::NonZeroU64>,
     #[arg(long, value_name = "KEY_OR_ID")]
     parent: Option<String>,
     #[arg(
@@ -28,86 +28,273 @@ pub struct Move {
         help = "Return the submitted task ID without waiting for completion"
     )]
     no_wait: bool,
+    #[arg(long,conflicts_with_all=["key","from_branch","include_subtasks","no_wait"],help="Save an exact Cloud move plan. Requires --limit or --all")]
+    jql: Option<String>,
+    #[arg(long, requires = "jql", conflicts_with = "all")]
+    limit: Option<std::num::NonZeroUsize>,
+    #[arg(long, requires = "jql")]
+    all: bool,
+    #[arg(long,conflicts_with_all=["key","from_branch","project","kind","parent","include_subtasks","jql","no_wait"],help="Apply or resume a saved move plan")]
+    apply_plan: Option<String>,
+}
+
+use jira::futures_util::TryStreamExt;
+use jira_rs_cli_core::plans::Plans;
+
+fn payload(target: String, ids: Vec<String>, include: bool) -> IssueBulkMovePayload {
+    let mapping = TargetToSourcesMapping {
+        infer_classification_defaults: true,
+        infer_field_defaults: true,
+        infer_status_defaults: true,
+        infer_subtask_type_default: include,
+        issue_ids_or_keys: Some(ids),
+        ..Default::default()
+    };
+    IssueBulkMovePayload {
+        target_to_sources_mapping: Some([(target, mapping)].into()),
+        ..Default::default()
+    }
+}
+
+fn task_id(response: &Value) -> Result<&str> {
+    response["taskId"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            Failure(
+                15,
+                "SERVER",
+                "Missing task ID. Check Jira before resubmitting.".into(),
+            )
+            .into()
+        })
+}
+
+async fn wait(cloud: &CloudClient, id: &str) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(120), track(cloud, id))
+        .await
+        .map_err(|_| {
+            Failure(
+                9,
+                "TIMEOUT",
+                format!("Stopped waiting for task {id}. Check its status before resubmitting."),
+            )
+        })?
+}
+
+fn valid(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
 impl Move {
+    fn destination(&self) -> Result<String> {
+        let project = self.project.as_deref().ok_or("Pass --project")?;
+        let kind = self.kind.ok_or("Pass --type ISSUE_TYPE_ID")?;
+        if !valid(project) || self.parent.as_deref().is_some_and(|s| !valid(s)) {
+            return Err("Expected a Jira key or ID".into());
+        }
+        let mut target = format!("{project},{kind}");
+        if let Some(parent) = &self.parent {
+            target.push(',');
+            target.push_str(parent);
+        }
+        Ok(target)
+    }
     pub async fn run(&self, cli: &Cli, p: &Profile) -> Result<()> {
-        let key = self.target.resolve(cli, true)?;
-        for id in [&key, &self.project].into_iter().chain(self.parent.iter()) {
-            if id.is_empty()
-                || !id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            {
-                return Err("Expected a Jira key or ID".into());
-            }
+        let planned = self.apply_plan.is_some() || self.jql.is_some();
+        let key = if planned {
+            None
+        } else {
+            Some(self.target.resolve(cli, true)?)
+        };
+        if key.as_deref().is_some_and(|s| !valid(s)) {
+            return Err("Expected a Jira key or ID".into());
         }
         if p.deployment == "dc" {
+            let url = p.host.trim_end_matches('/');
+            let link =
+                key.map_or_else(|| format!("{url}/issues/"), |k| format!("{url}/browse/{k}"));
             return Err(Failure(
                 14,
                 "UNSUPPORTED",
-                format!(
-                    "Move this issue manually in Jira: {}/browse/{}",
-                    p.host.trim_end_matches('/'),
-                    key
-                ),
+                format!("Move issues manually in Jira: {link}"),
             )
             .into());
         }
-        guard(p.read_only, "POST", cli.yes, cli.dry_run)?;
+        if self.jql.is_none() {
+            guard(p.read_only, "POST", cli.yes, cli.dry_run)?;
+        }
+        if planned {
+            if cli.offline || (cli.dry_run && p.host == "https://example.invalid") {
+                return Err("Move plans require a configured online Jira Cloud profile".into());
+            }
+            if self.jql.is_some() && self.limit.is_none() && !self.all {
+                return Err("Specify --limit N or --all to freeze the target set".into());
+            }
+            return self.plan(cli, p).await;
+        }
+        let target = self.destination()?;
         let client = if cli.dry_run {
             api::offline_client()?
         } else {
             p.client("cloud")?
         };
         let cloud = CloudClient::new(client.clone());
-        let bulk = cloud.issue_bulk_operations();
-        let mut target = format!("{},{}", self.project, self.kind);
-        if let Some(parent) = &self.parent {
-            target.push(',');
-            target.push_str(parent);
-        }
-        let mapping = TargetToSourcesMapping {
-            infer_classification_defaults: true,
-            infer_field_defaults: true,
-            infer_status_defaults: true,
-            infer_subtask_type_default: self.include_subtasks,
-            issue_ids_or_keys: Some(vec![key]),
-            ..Default::default()
-        };
-        let request = bulk
-            .submit_bulk_move(IssueBulkMovePayload {
-                target_to_sources_mapping: Some([(target, mapping)].into()),
-                ..Default::default()
-            })
+        let request = cloud
+            .issue_bulk_operations()
+            .submit_bulk_move(payload(
+                target,
+                vec![key.ok_or("Missing issue")?],
+                self.include_subtasks,
+            ))
             .config()?;
         if cli.dry_run {
             return emit(&api::preview(&request), cli.compact);
         }
-        let submitted = client.send_raw(&request).await?;
-        let id = submitted["taskId"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                Failure(
-                    15,
-                    "SERVER",
-                    "Missing task ID. Check Jira before resubmitting.".into(),
-                )
-            })?;
+        let response = client.send_raw(&request).await?;
+        let id = task_id(&response)?;
         if self.no_wait {
-            return emit(&submitted, cli.compact);
+            return emit(&response, cli.compact);
         }
-        let result = tokio::time::timeout(Duration::from_secs(120), track(&cloud, id))
-            .await
-            .map_err(|_| {
-                Failure(
-                    9,
-                    "TIMEOUT",
-                    format!("Stopped waiting for task {id}. Check its status before resubmitting."),
+        emit(&wait(&cloud, id).await?, cli.compact)
+    }
+
+    async fn plan(&self, cli: &Cli, p: &Profile) -> Result<()> {
+        let client = p.client("cloud")?;
+        let me = client.get("/rest/api/3/myself").send_raw().await?;
+        let account = me["accountId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Cannot verify Cloud account")?;
+        let scope = json!([p.host, p.profile, p.deployment, account]).to_string();
+        let cloud = CloudClient::new(client);
+        let db = Plans::open()?;
+        if let Some(jql) = &self.jql {
+            let target = self.destination()?;
+            let limit = self.limit.map_or(usize::MAX, |n| n.get());
+            if jql.trim().is_empty() {
+                return Err("Specify a nonempty JQL query".into());
+            }
+            let search = cloud.issue_search();
+            let query = search
+                .search_issues()
+                .jql(jql.clone())
+                .fields(["id"])
+                .max_results(100);
+            let mut rows = std::pin::pin!(query.stream());
+            let mut ids = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            while ids.len() < limit {
+                let Some(row) = rows.try_next().await? else {
+                    break;
+                };
+                let id = row.id.ok_or("Missing issue ID")?;
+                if !id.bytes().all(|c| c.is_ascii_digit()) || id.is_empty() {
+                    return Err("Invalid issue ID".into());
+                }
+                if seen.insert(id.clone()) {
+                    ids.push(id);
+                }
+            }
+            if ids.is_empty() {
+                return Err("No issues matched the query".into());
+            }
+            let changes = json!({"target":target});
+            let id = if cli.dry_run {
+                None
+            } else {
+                Some(db.save(&scope, "move", &ids, &changes)?)
+            };
+            return emit(
+                &json!({"planId":id,"issueIds":ids,"count":ids.len(),"changes":changes,"inferSubtaskTypeDefault":false}),
+                cli.compact,
+            );
+        }
+        let id = self.apply_plan.as_deref().ok_or("Missing plan ID")?;
+        loop {
+            let plan = db.get(&scope, "move", id)?;
+            match plan.status.as_str() {
+                "complete" => {
+                    return emit(
+                        &json!({"planId":id,"status":plan.status,"done":plan.done,"taskId":plan.task}),
+                        cli.compact,
+                    );
+                }
+                "ready" | "tracking" => {}
+                "submitting" => {
+                    return Err(Failure(
+                        6,
+                        "CONFLICT",
+                        "Submission outcome unknown. Check Jira before creating another plan."
+                            .into(),
+                    )
+                    .into());
+                }
+                _ => return Err("Plan expired. Review a new plan.".into()),
+            }
+            let changes = plan.changes.ok_or("Missing move destination")?;
+            if cli.dry_run {
+                return emit(
+                    &json!({"planId":id,"issueIds":plan.ids,"changes":changes,"status":plan.status,"done":plan.done,"taskId":plan.task,"inferSubtaskTypeDefault":false}),
+                    cli.compact,
+                );
+            }
+            let target = changes["target"].as_str().ok_or("Missing destination")?;
+            let end = (plan.done + 1000).min(plan.ids.len());
+            let task = if let Some(task) = plan.task {
+                task
+            } else {
+                let request = cloud.issue_bulk_operations().submit_bulk_move(payload(
+                    target.to_string(),
+                    plan.ids[plan.done..end].to_vec(),
+                    false,
+                ));
+                db.claim(id, plan.done)?;
+                let response = request.send_raw().await.map_err(|e| {
+                    Failure(
+                        6,
+                        "CONFLICT",
+                        format!(
+                            "Plan {id} stopped ({}). Verify Jira before retrying.",
+                            Failure::classify(&e).1
+                        ),
+                    )
+                })?;
+                let task = task_id(&response)?.to_owned();
+                db.submitted(id, &task)?;
+                task
+            };
+            let result = wait(&cloud, &task).await?;
+            let processed = result["processedAccessibleIssues"]
+                .as_array()
+                .ok_or_else(|| {
+                    Failure(
+                        6,
+                        "CONFLICT",
+                        format!("Task {task} did not confirm the moved IDs. Check Jira."),
+                    )
+                })?;
+            let actual = processed
+                .iter()
+                .map(|n| {
+                    n.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| n.to_string())
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            if actual != plan.ids[plan.done..end].iter().cloned().collect() {
+                return Err(Failure(
+                    6,
+                    "CONFLICT",
+                    format!("Task {task} did not confirm all planned IDs. Check Jira."),
                 )
-            })??;
-        emit(&result, cli.compact)
+                .into());
+            }
+            db.finish_batch(id, &task, end, end == plan.ids.len())?;
+        }
     }
 }
 
