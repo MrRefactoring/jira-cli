@@ -18,7 +18,7 @@ The CLI uses one Rust implementation across native and npm distributions. The np
 | jira-rs-cli-core | Profiles, credential resolution, policy, shared operations and state |
 | jira-rs-cli-api | Generated request dispatch and command metadata |
 | jira-rs-cli-tui (planned) | Optional full-screen views over the same operations |
-| atlassian-text (planned) | Independent Markdown, ADF and Jira wiki conversion |
+| atlassian-text | Convert new Markdown content to ADF or Jira wiki markup |
 
 Add the optional components as their implementations land. The core stays independent of terminal libraries. The CLI packages share a version. The SDK and text conversion library have independent releases.
 

@@ -90,6 +90,20 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Write descriptions and comments
+
+New descriptions and comments accept Markdown by default. The CLI converts the text to [Atlassian Document Format](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/) for Cloud and Jira wiki markup for Data Center. Check your [Data Center renderer settings](https://confluence.atlassian.com/servicemanagementserver103/editing-and-collaborating-on-issues-1488596917.html) before you rely on rich text.
+
+```sh
+jira issue create --project OPS --type Task --summary "Test checkout" --description "**Steps** and expected results" --dry-run
+jira issue comment OPS-42 --body "Ready for **review**" --dry-run
+jira issue comment OPS-42 --format plain --body "Keep the * symbols" --dry-run
+```
+
+Use `--description-format` with `issue create` or `--format` with `issue comment`. Choose `markdown`, `plain`, `adf` (Cloud) or `wiki` (Data Center). Supply ADF as a JSON document with version 1. Data Center receives plain text directly. Its configured renderer can still interpret markup.
+
+The converter supports headings, paragraphs, emphasis, links, lists, quotes, rules and code. Unsupported structures such as embedded images, HTML and tables stop the command before submission. No external images are fetched. Use `--input` for native issue JSON. These conversion flags apply to new content only.
+
 ## Attach files
 
 Use one `--attach` per file. Use `--attach -` for standard input. The CLI sends all files in one multipart request.

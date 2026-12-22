@@ -1078,3 +1078,68 @@ fn attachments_check_limits_and_keep_the_created_issue_on_partial_failure() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn descriptions_and_comments_use_the_target_document_format() {
+    let comment = |deployment: &str, format: &str, body: &str, code| {
+        exec(
+            cli().env("JIRA_TYPE", deployment).args([
+                "issue",
+                "comment",
+                "QA-1",
+                "--format",
+                format,
+                "--body",
+                body,
+                "--offline",
+                "--dry-run",
+            ]),
+            code,
+        )
+    };
+    let doc = comment("cloud", "markdown", "## Test\n\n- **Hello**\n- World", 0);
+    assert_eq!(doc["path"], "/rest/api/3/issue/QA-1/comment");
+    let body = &doc["body"]["body"];
+    assert_eq!(body["content"][0]["attrs"]["level"], 2);
+    assert_eq!(
+        body["content"][1]["content"][0]["content"][0]["content"][0]["marks"][0]["type"],
+        "strong"
+    );
+    assert_eq!(
+        comment("dc", "markdown", "## Test\n\n- **Hello**\n- World", 0)["body"]["body"],
+        "h2. Test\n\n* *Hello*\n* World"
+    );
+    assert_eq!(
+        comment("cloud", "plain", "**Hello**", 0)["body"]["body"]["content"][0]["content"][0]["text"],
+        "**Hello**"
+    );
+    assert_eq!(
+        comment("dc", "wiki", "{panel}Title{panel}", 0)["body"]["body"],
+        "{panel}Title{panel}"
+    );
+    let native = json!({"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"mention","attrs":{"id":"123"}}]}]});
+    assert_eq!(
+        comment("cloud", "adf", &native.to_string(), 0)["body"]["body"],
+        native
+    );
+    comment("dc", "adf", &native.to_string(), 2);
+    comment("cloud", "markdown", "![file](local.png)", 2);
+    let create = exec(
+        cli().args([
+            "issue",
+            "create",
+            "--type",
+            "Task",
+            "--project",
+            "QA",
+            "--summary",
+            "Demo",
+            "--description",
+            "**Hello**",
+            "--offline",
+            "--dry-run",
+        ]),
+        0,
+    );
+    assert_eq!(create["body"]["fields"]["description"]["type"], "doc");
+}

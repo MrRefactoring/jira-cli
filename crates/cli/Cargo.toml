@@ -11,6 +11,7 @@ description = "Jira CLI for Jira Cloud and Data Center"
 workspace = true
 
 [dependencies]
+atlassian-text = { path = "../atlassian-text", version = "0.1.0" }
 shlex = "2"
 tempfile = "3"
 jaq-core = "3"

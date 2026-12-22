@@ -58,6 +58,16 @@ If the result contains `confirmation_required`, stop.
 Check that the original task stopped.
 Get approval for the new plan ID before you continue.
 
+## Write text
+
+Use `--description` with `jira issue create`.
+Use `--body` with `jira issue comment KEY`.
+The CLI reads Markdown by default.
+Use `--description-format adf` for a native Cloud description.
+Use `--format wiki` for a native Data Center comment.
+If conversion fails, keep the original text.
+Do not remove content to make the request succeed.
+
 ## Attach files
 
 Use one `--attach` argument for each file.

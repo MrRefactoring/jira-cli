@@ -8,6 +8,7 @@ use std::io::Write;
 use std::num::NonZeroU32;
 
 mod movement;
+mod text;
 mod uploads;
 #[derive(Subcommand)]
 pub enum Action {
@@ -31,7 +32,23 @@ pub enum Action {
         visible_alias = "new",
         about = "Create an issue with fields or a JSON document"
     )]
-    Create(Box<Change>),
+    Create {
+        #[command(flatten)]
+        change: Box<Change>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long = "description-format", requires = "description", value_enum)]
+        description_format: Option<text::Format>,
+    },
+    #[command(about = "Add a comment to an issue")]
+    Comment {
+        #[command(flatten)]
+        target: crate::git::Target,
+        #[arg(long)]
+        body: String,
+        #[arg(long, default_value = "markdown", value_enum)]
+        format: text::Format,
+    },
     #[command(about = "Move a Cloud issue or plan a move by JQL")]
     Move(movement::Move),
     #[command(about = "Upload one or more files in a single request")]
@@ -299,6 +316,32 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .await
         }
         Action::Move(args) => args.run(cli, &p).await,
+        Action::Comment {
+            target,
+            body,
+            format,
+        } => {
+            let key = target.resolve(cli, true)?;
+            if key.is_empty() || matches!(key.as_str(), "." | "..") {
+                return Err("Expected an issue key or ID".into());
+            }
+            guard(p.read_only, "POST", cli.yes, cli.dry_run)?;
+            let payload = json!({"body":format.convert(body,dc)?});
+            let c = client()?;
+            let mut req = generated::request(
+                &c,
+                &format!("{} comments add", p.deployment),
+                generated::Args(
+                    [
+                        ("issue-id-or-key".into(), json!(key)),
+                        ("comment-input".into(), payload.clone()),
+                    ]
+                    .into(),
+                ),
+            )?;
+            req.body = Some(jira::core::Body::Json(payload));
+            api::send(&c, &req, cli.dry_run, false, cli.compact).await
+        }
         Action::Attach { target, files } => {
             let key = target.resolve(cli, true)?;
             if key.is_empty() || matches!(key.as_str(), "." | "..") {
@@ -466,7 +509,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             }
             emit(&normalize(c.send_raw(&req).await?, *flat, cli), cli.compact)
         }
-        Action::Create(change) | Action::Edit { change, .. } => {
+        Action::Create { change, .. } | Action::Edit { change, .. } => {
             let issue_key = match action {
                 Action::Edit { target, .. } => Some(target.resolve(cli, true)?),
                 _ => None,
@@ -491,6 +534,17 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .or_insert(json!({}))
                 .as_object_mut()
                 .ok_or("Expected a fields object")?;
+            if let Action::Create {
+                description: Some(value),
+                description_format,
+                ..
+            } = action
+            {
+                fields.insert(
+                    "description".into(),
+                    description_format.unwrap_or_default().convert(value, dc)?,
+                );
+            }
             if let Some(v) = &change.summary {
                 fields.insert("summary".into(), json!(v));
             }
