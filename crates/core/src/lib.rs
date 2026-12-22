@@ -1,4 +1,5 @@
 mod credentials;
+pub mod project;
 use jira::{Auth, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,6 +48,9 @@ impl Failure {
 pub struct Config {
     pub active_profile: String,
     pub profiles: BTreeMap<String, Profile>,
+    pub aliases: BTreeMap<String, String>,
+    pub fields: project::Fields,
+    pub issue: project::Issue,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]

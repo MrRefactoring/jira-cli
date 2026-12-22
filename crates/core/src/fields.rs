@@ -18,7 +18,7 @@ fn slug(name: &str) -> String {
     name.split(|ch: char| !ch.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join("-")
+        .join("")
         .to_lowercase()
 }
 

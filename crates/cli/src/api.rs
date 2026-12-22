@@ -14,7 +14,8 @@ fn parser(op: &Operation) -> Command {
     for name in ["dry-run", "yes", "read-only", "json", "compact"] {
         cmd = cmd.arg(Arg::new(name).long(name).action(ArgAction::SetTrue));
     }
-    cmd.arg(Arg::new("profile").long("profile").short('p'))
+    cmd.args_override_self(true)
+        .arg(Arg::new("profile").long("profile").short('p'))
 }
 
 pub fn operation(op: &Operation) -> Command {
@@ -165,13 +166,10 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
     let profile = if dry {
         None
     } else {
-        Some(
-            jira_rs_cli_core::Config::load()?.resolve(
-                m.get_one::<String>("profile")
-                    .map(String::as_str)
-                    .or(cli.profile.as_deref()),
-            )?,
-        )
+        Some(crate::resolve_profile(
+            cli,
+            m.get_one::<String>("profile").map(String::as_str),
+        )?)
     };
     guard(
         cli.read_only || m.get_flag("read-only") || profile.as_ref().is_some_and(|p| p.read_only),

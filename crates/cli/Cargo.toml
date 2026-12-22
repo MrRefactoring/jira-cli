@@ -11,6 +11,7 @@ description = "Jira CLI for Jira Cloud and Data Center"
 workspace = true
 
 [dependencies]
+shlex = "2"
 jira.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,4 +1,4 @@
-use crate::{Cli, Result, api, emit, generated, resolve};
+use crate::{Cli, Result, api, emit, fields, generated, resolve};
 use clap::{Args, Subcommand};
 use jira::futures_util::{StreamExt, TryStreamExt};
 use jira::jql::{field, func};
@@ -12,8 +12,8 @@ pub enum Action {
     #[command(visible_aliases=["v","get"],about="Show an issue by key or ID")]
     View {
         key: String,
-        #[arg(long, value_delimiter = ',')]
-        fields: Vec<String>,
+        #[command(flatten)]
+        selection: fields::Selection,
         #[arg(long)]
         raw: bool,
         #[arg(long)]
@@ -74,12 +74,8 @@ pub struct List {
     unresolved: bool,
     #[arg(long)]
     print_jql: bool,
-    #[arg(
-        long,
-        value_delimiter = ',',
-        default_value = "summary,issuetype,status,priority,assignee"
-    )]
-    fields: Vec<String>,
+    #[command(flatten)]
+    selection: fields::Selection,
     #[arg(long,conflicts_with_all=["paginate","all"])]
     limit: Option<usize>,
     #[arg(long, conflicts_with = "paginate")]
@@ -119,12 +115,13 @@ impl List {
         Ok((offset, limit))
     }
 
-    fn query(&self, default: Option<&String>) -> Result<String> {
+    fn query(&self, default: Option<&String>, default_jql: Option<&String>) -> Result<String> {
         let mut clauses = Vec::new();
+        let jql = self.jql.as_ref().or(default_jql);
         let project = self
             .project
             .as_ref()
-            .or_else(|| if self.jql.is_none() { default } else { None });
+            .or_else(|| if jql.is_none() { default } else { None });
         for (name, value) in [
             ("project", project),
             ("status", self.status.as_ref()),
@@ -150,7 +147,7 @@ impl List {
         if let Some(text) = &self.text {
             clauses.push(field("text").contains(text).to_string())
         }
-        if let Some(raw) = &self.jql {
+        if let Some(raw) = jql {
             if clauses.is_empty() {
                 return Ok(raw.clone());
             }
@@ -172,11 +169,20 @@ impl List {
     }
 }
 
-fn normalize(mut v: Value, flat: bool) -> Value {
+fn normalize(mut v: Value, flat: bool, cli: &Cli) -> Value {
     let mut result = json!({"id":v["id"],"key":v["key"]});
     if let Value::Object(fields) = v["fields"].take() {
         for (k, mut item) in fields {
-            let name = if k == "issuetype" { "type" } else { &k };
+            let name = if k == "issuetype" {
+                "type"
+            } else {
+                cli.project
+                    .fields
+                    .aliases
+                    .iter()
+                    .find(|(_, id)| **id == k)
+                    .map_or(k.as_str(), |(alias, _)| alias.as_str())
+            };
             if matches!(name, "id" | "key") {
                 continue;
             }
@@ -199,8 +205,14 @@ fn normalize(mut v: Value, flat: bool) -> Value {
 
 pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
     let p = if cli.dry_run || matches!(action,Action::List(args) if args.print_jql) {
-        let cfg = Config::load()?;
+        let cfg = if cli.no_config {
+            Config::default()
+        } else {
+            Config::load()?
+        };
         if cli.profile.is_some()
+            || cli.project.profile.is_some()
+            || std::env::var_os("JIRA_PROFILE").is_some()
             || !cfg.active_profile.is_empty()
             || std::env::var_os("JIRA_HOST").is_some()
         {
@@ -208,6 +220,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
         } else {
             Profile {
                 host: "https://example.invalid".into(),
+                default_project: std::env::var("JIRA_PROJECT")
+                    .ok()
+                    .or_else(|| cli.project.project.clone()),
                 deployment: std::env::var("JIRA_TYPE").unwrap_or("cloud".into()),
                 ..Default::default()
             }
@@ -226,11 +241,12 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
 
     match action {
         Action::List(args) => {
-            let jql = args.query(p.default_project.as_ref())?;
+            let jql = args.query(p.default_project.as_ref(), cli.project.issue.jql.as_ref())?;
             if args.print_jql {
                 writeln!(std::io::stdout(), "{jql}")?;
                 return Ok(());
             }
+            let selected = args.selection.select(cli, true)?;
             let (offset, limit) = args.bounds()?;
             let size = i64::from(
                 args.page_size
@@ -244,7 +260,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     .issue_search()
                     .search_issues()
                     .jql(jql)
-                    .fields(args.fields.clone())
+                    .fields(selected.wire.clone())
                     .max_results(size)
                     .start_at(offset.try_into()?);
                 if cli.dry_run {
@@ -256,7 +272,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     .issue_search()
                     .search_issues()
                     .jql(jql)
-                    .fields(args.fields.clone())
+                    .fields(selected.wire.clone())
                     .max_results(size);
                 if cli.dry_run {
                     return emit(&api::preview(&r.config()?), cli.compact);
@@ -266,7 +282,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             let mut skipped = if dc { 0 } else { offset };
             let mut count = 0;
             let mut rows =
-                crate::output::Rows::new(cli, &args.output, &args.fields, args.no_headers)?;
+                crate::output::Rows::new(cli, &args.output, &selected.columns, args.no_headers)?;
             while count < limit {
                 let Some(row) = stream.try_next().await? else {
                     break;
@@ -275,18 +291,19 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     skipped -= 1;
                     continue;
                 }
-                rows.push(normalize(row?, args.flat))?;
+                rows.push(normalize(row?, args.flat, cli))?;
                 count += 1;
             }
             rows.finish(cli.compact)
         }
         Action::View {
             key,
-            fields,
+            selection,
             raw,
             flat,
         } => {
             let c = client()?;
+            let fields = selection.select(cli, false)?.wire;
             let req = if dc {
                 let client = jira::server::ServerClient::new(c.clone());
                 let r = client.issues().get_issue(key);
@@ -307,7 +324,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             if cli.dry_run || *raw {
                 return api::send(&c, &req, cli.dry_run, *raw, cli.compact).await;
             }
-            emit(&normalize(c.send_raw(&req).await?, *flat), cli.compact)
+            emit(&normalize(c.send_raw(&req).await?, *flat, cli), cli.compact)
         }
         Action::Create(change) | Action::Edit { change, .. } => {
             let edit = matches!(action, Action::Edit { .. });
@@ -338,6 +355,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             if let Some(v) = &change.kind {
                 fields.insert("issuetype".into(), json!({"name":v}));
             }
+            if !edit && let Some(v) = &cli.project.issue.default_type {
+                fields.entry("issuetype").or_insert(json!({"name":v}));
+            }
             if let Some(v) = &change.project {
                 fields.insert("project".into(), json!({"key":v}));
             } else if !edit && let Some(v) = &p.default_project {
@@ -346,7 +366,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             for pair in &change.fields {
                 let (key, value) = pair.split_once('=').ok_or("Use --field key=value")?;
                 fields.insert(
-                    key.into(),
+                    fields::wire(cli, key).into(),
                     serde_json::from_str(value).unwrap_or_else(|_| json!(value)),
                 );
             }

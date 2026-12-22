@@ -1,3 +1,4 @@
+mod aliases;
 mod api;
 mod auth;
 mod completion;
@@ -13,11 +14,18 @@ use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(
+    args_override_self = true,
     name = "jira",
     version,
     about = "Jira Cloud and Data Center from the terminal"
 )]
 struct Cli {
+    #[arg(long, global = true, conflicts_with = "no_config")]
+    config: Option<std::path::PathBuf>,
+    #[arg(long, global = true)]
+    no_config: bool,
+    #[arg(skip)]
+    project: jira_rs_cli_core::project::Project,
     #[arg(long, short = 'p', global = true)]
     profile: Option<String>,
     #[arg(long, global = true)]
@@ -36,6 +44,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    #[command(external_subcommand)]
+    External(Vec<String>),
+    #[command(about = "Manage global aliases and inspect project aliases")]
+    Alias {
+        #[command(subcommand)]
+        action: aliases::Action,
+    },
     #[command(about = "Find Jira fields by name or ID")]
     Field {
         #[command(subcommand)]
@@ -143,13 +158,35 @@ fn schema(path: &[String], all: bool) -> Result<Value> {
 }
 
 fn resolve(cli: &Cli) -> Result<Profile> {
-    let mut p = Config::load()?.resolve(cli.profile.as_deref())?;
+    resolve_profile(cli, None)
+}
+
+fn resolve_profile(cli: &Cli, explicit: Option<&str>) -> Result<Profile> {
+    let cfg = if cli.no_config {
+        Config::default()
+    } else {
+        Config::load()?
+    };
+    let profile = explicit.or(cli.profile.as_deref()).or_else(|| {
+        if std::env::var_os("JIRA_PROFILE").is_some() || std::env::var_os("JIRA_HOST").is_some() {
+            None
+        } else {
+            cli.project.profile.as_deref()
+        }
+    });
+    let mut p = cfg.resolve(profile)?;
+    p.default_project = std::env::var("JIRA_PROJECT")
+        .ok()
+        .or_else(|| cli.project.project.clone())
+        .or(p.default_project);
     p.read_only |= cli.read_only;
     Ok(p)
 }
 
 async fn run(cli: &Cli) -> Result<()> {
     let v = match &cli.cmd {
+        Cmd::External(_) => unreachable!(),
+        Cmd::Alias { action } => aliases::manage(cli, action)?,
         Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
         Cmd::Cache { action } => fields::cache(cli, action)?,
         Cmd::Version => {
@@ -223,7 +260,13 @@ async fn execute() -> ExitCode {
             return ExitCode::from(code as u8);
         }
     };
-    match run(&cli).await {
+    let json = cli.json;
+    let result = async {
+        let cli = aliases::prepare(cli)?;
+        run(&cli).await
+    }
+    .await;
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if let Some(io) = e.downcast_ref::<std::io::Error>()
@@ -232,10 +275,7 @@ async fn execute() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             let failure = Failure::classify(e.as_ref());
-            if cli.json
-                || !std::io::stdout().is_terminal()
-                || std::env::args().any(|a| a == "--json")
-            {
+            if json || !std::io::stdout().is_terminal() || std::env::args().any(|a| a == "--json") {
                 eprintln!("{}", failure.json())
             } else {
                 eprintln!("Error: {failure}")

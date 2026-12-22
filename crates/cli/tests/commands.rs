@@ -231,3 +231,56 @@ fn dynamic_completions_follow_the_local_api_catalog() {
         );
     }
 }
+
+#[test]
+fn repository_settings_compose_and_aliases_preserve_explicit_arguments() {
+    let root = std::env::temp_dir().join(format!("jira-settings-{}", std::process::id()));
+    let sub = root.join("web");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(
+        root.join(".jira.toml"),
+        r#"
+project="ROOT"
+[issue]
+default_type="Task"
+[aliases]
+bugs="issue list --type Bug --project CORE --limit 50"
+mine="bugs --assignee @me $@"
+show="issue view $1"
+a="b"
+b="a"
+unsafe="issue edit J-1 --yes"
+[fields.aliases]
+points="customfield_10"
+[fields.presets]
+sprint=["summary","points"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(sub.join(".jira.toml"), "project='WEB'").unwrap();
+    let run = |cmd: &str, code| exec(cli().current_dir(&sub).args(cmd.split_whitespace()), code);
+    let r = run("issue create --summary Demo --dry-run", 0);
+    assert_eq!(r["body"]["fields"]["project"]["key"], "WEB");
+    assert_eq!(r["body"]["fields"]["issuetype"]["name"], "Task");
+    let r = run("mine --project APP --limit 10 --dry-run", 0);
+    assert!(r.to_string().contains("APP"));
+    assert!(!r.to_string().contains("CORE"));
+    let r = run(
+        "show A-1 --fields @sprint --add-fields priority --exclude-fields summary --dry-run",
+        0,
+    );
+    assert_eq!(r["query"]["fields"], json!(["customfield_10", "priority"]));
+    assert_eq!(run("unsafe", 12)["error"]["code"], "CONFIGURATION");
+    assert_eq!(run("a", 12)["error"]["code"], "CONFIGURATION");
+    assert_eq!(
+        run("--no-config show A-1", 2)["error"]["code"],
+        "INVALID_ARGUMENTS"
+    );
+    std::fs::write(sub.join(".jira.toml"), "host='https://example.invalid'").unwrap();
+    assert_eq!(
+        run("issue list --dry-run", 12)["error"]["code"],
+        "CONFIGURATION"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
