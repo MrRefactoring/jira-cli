@@ -64,13 +64,18 @@ Write JSON without indentation.
 Create a profile, manage credentials, inspect settings or check the connection.
 .It Cm issue
 List, view, create, edit, assign, transition, move or delete issues.
-For Cloud creation and editing, use
+For creation and editing, use
 .Fl Fl editor
 to edit the YAML summary and Markdown description in
 .Ev VISUAL
 or
 .Ev EDITOR .
-Preserve ADF markers.
+On Data Center, use
+.Fl Fl description-format Cm wiki
+or
+.Fl Fl description-format Cm plain
+to edit the original string directly.
+In Markdown, preserve ADF and wiki markers.
 Removing a marker requires
 .Fl Fl allow-lossy
 on edit.

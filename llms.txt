@@ -68,10 +68,14 @@ Use `--format wiki` for a native Data Center comment.
 If conversion fails, keep the original text.
 Do not remove content to make the request succeed.
 
-## Edit Cloud issues
+## Edit issues
 
 Use `--editor` only for an interactive session.
-Keep the YAML header and the ADF markers.
+Keep the YAML header and all ADF and wiki markers.
+For Data Center, check the field renderer.
+Use `--description-format plain` for a plain text field.
+Use `--description-format wiki` to edit the original wiki text.
+These two modes do not protect macros.
 Do not use `--allow-lossy` without approval to remove content.
 If the exit code is 6, stop and check the issue.
 Keep the local draft until the user checks the changes.

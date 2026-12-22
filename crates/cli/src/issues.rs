@@ -110,9 +110,16 @@ pub enum Action {
         #[arg(
             long,
             requires = "editor",
-            help = "Allow removal of protected ADF nodes"
+            help = "Allow removal of protected ADF or wiki content"
         )]
         allow_lossy: bool,
+        #[arg(
+            long,
+            requires = "editor",
+            value_enum,
+            help = "Edit Markdown or use the original Data Center wiki or plain text"
+        )]
+        description_format: Option<editor::EditFormat>,
     },
 }
 
@@ -120,7 +127,7 @@ pub enum Action {
 pub struct Change {
     #[arg(
         long,
-        help = "Edit a Cloud summary and Markdown description in VISUAL or EDITOR"
+        help = "Edit a summary and Markdown description in VISUAL or EDITOR"
     )]
     editor: bool,
     #[command(flatten)]
@@ -632,7 +639,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             } = action
                 && (description.is_some()
                     || description_file.is_some()
-                    || description_format.is_some()
+                    || (description_format.is_some() && !change.editor)
                     || *upload_assets)
             {
                 let (body, links) = assets::render(
@@ -671,7 +678,20 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .apply(cli, &p, issue_key.as_deref(), &mut payload)
                 .await?;
             let editor = if change.editor {
-                Some(editor::Editor::new(cli, &p, issue_key.as_deref()).await?)
+                let format = match action {
+                    Action::Create {
+                        description_format, ..
+                    } => match description_format {
+                        Some(text::Format::Wiki) => editor::EditFormat::Wiki,
+                        Some(text::Format::Plain) if dc => editor::EditFormat::Plain,
+                        _ => editor::EditFormat::Markdown,
+                    },
+                    Action::Edit {
+                        description_format, ..
+                    } => description_format.unwrap_or_default(),
+                    _ => unreachable!(),
+                };
+                Some(editor::Editor::new(cli, &p, issue_key.as_deref(), format).await?)
             } else {
                 None
             };

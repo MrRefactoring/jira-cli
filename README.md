@@ -104,7 +104,7 @@ Use `--description-format` with `issue create` or `--format` with `issue comment
 
 The converter supports headings, paragraphs, emphasis, links, lists, quotes, rules and code. Unsupported structures such as HTML and tables stop the command before submission. No external images are fetched. Use `--input` for native issue JSON. These conversion flags apply to new content only.
 
-### Edit Cloud issues in a text editor
+### Edit Cloud and Data Center issues in a text editor
 
 ```sh
 export VISUAL="code --wait"
@@ -115,6 +115,15 @@ jira issue edit OPS-42 --editor --dry-run
 Set `VISUAL` or `EDITOR` to a command that waits for the file to close. Edit `summary` in the YAML header and the description in Markdown. Other fields come from the request. The editor runs last. Use `--yes` for a write. Each run opens a new draft, including after a preview.
 
 Keep code spans such as `jira-adf:1:mention` intact. They represent original ADF content, including mentions, smart links, media and blocks that cannot round-trip through Markdown. Keep block markers in separate paragraphs. Removing a marker requires `--allow-lossy`. Duplicate or unknown markers stop the edit. Use `--upload-assets` separately.
+
+On Data Center, the default Markdown editor converts common wiki headings, emphasis, links and simple lists. A marker such as `jira-wiki:1` protects a macro or any block that cannot be converted back exactly. A marker can cover the entire description if the boundaries are ambiguous. Keep it in its own paragraph. The CLI checks the round trip before opening the editor.
+
+Choose the mode for the field's [configured renderer](https://confluence.atlassian.com/adminjiraserver0907/configuring-renderers-1224781429.html). The CLI does not detect it automatically. Both native modes expose the original string directly, without marker protection or Markdown conversion.
+
+```sh
+jira issue edit OPS-42 --editor --description-format wiki --dry-run
+jira issue edit OPS-42 --editor --description-format plain --dry-run
+```
 
 Editing an existing issue reads Jira even for a preview. An unchanged draft with no other changes sends no update. Before writing, the CLI reads the issue again. If it detects a conflict, it exits with code 6. This check cannot prevent changes between the last read and the write. On failure, review the local draft at the reported path. Reopen the issue and copy your edits into the fresh draft without copying old markers. Delete the saved draft when finished.
 

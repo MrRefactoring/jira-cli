@@ -328,3 +328,6 @@ fn wiki(node: &Value, prefix: &str) -> Result<String> {
 
 mod draft;
 pub use draft::Draft;
+
+mod wiki_draft;
+pub use wiki_draft::WikiDraft;

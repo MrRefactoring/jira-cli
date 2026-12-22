@@ -1,5 +1,5 @@
 use crate::{Cli, Result};
-use atlassian_text::Draft;
+use atlassian_text::{Draft, WikiDraft};
 use jira_rs_cli_core::{Failure, Profile};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,12 +12,23 @@ struct Header {
 }
 
 async fn snapshot(p: &Profile, key: &str) -> Result<Value> {
-    let issue = jira::cloud::CloudClient::new(p.client("cloud")?)
-        .issues()
-        .get_issue(key)
-        .fields(["summary", "description", "updated"])
-        .send_raw()
-        .await?;
+    let selection = ["summary", "description", "updated"];
+    let client = p.client(&p.deployment)?;
+    let issue = if p.deployment == "dc" {
+        jira::server::ServerClient::new(client)
+            .issues()
+            .get_issue(key)
+            .fields(selection)
+            .send_raw()
+            .await?
+    } else {
+        jira::cloud::CloudClient::new(client)
+            .issues()
+            .get_issue(key)
+            .fields(selection)
+            .send_raw()
+            .await?
+    };
     let fields = &issue["fields"];
     if !issue["id"].is_string()
         || !fields["summary"].is_string()
@@ -29,19 +40,41 @@ async fn snapshot(p: &Profile, key: &str) -> Result<Value> {
     Ok(json!({"id": issue["id"], "fields": fields}))
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Default)]
+pub enum EditFormat {
+    #[default]
+    Markdown,
+    Wiki,
+    Plain,
+}
+
+enum Description {
+    Cloud(Draft),
+    Wiki(WikiDraft),
+    Native,
+}
+
 pub struct Editor {
+    dc: bool,
+    format: EditFormat,
     dir: tempfile::TempDir,
     command: Vec<String>,
     original: Value,
 }
 
 impl Editor {
-    pub async fn new(cli: &Cli, p: &Profile, key: Option<&str>) -> Result<Self> {
+    pub async fn new(
+        cli: &Cli,
+        p: &Profile,
+        key: Option<&str>,
+        format: EditFormat,
+    ) -> Result<Self> {
         if cli.no_input || env::var_os("CI").is_some() {
             return Err("--editor requires interactive mode".into());
         }
-        if p.deployment != "cloud" {
-            return Err("--editor supports Cloud only".into());
+        let dc = p.deployment == "dc";
+        if !dc && !matches!(format, EditFormat::Markdown) {
+            return Err("Use Markdown for the Cloud editor".into());
         }
         if key.is_some() && cli.offline {
             return Err("Editing an existing issue requires online access".into());
@@ -65,6 +98,8 @@ impl Editor {
         }
         let dir = builder.prefix("jira-").tempdir()?;
         Ok(Self {
+            dc,
+            format,
             dir,
             command,
             original,
@@ -87,12 +122,29 @@ impl Editor {
             );
         }
         let empty = json!({"type":"doc","version":1,"content":[]});
-        let draft = Draft::new(if desc.is_null() { &empty } else { desc })?;
+        let raw = if self.dc && !desc.is_null() {
+            desc.as_str()
+                .ok_or("Expected a Data Center description string")?
+        } else {
+            ""
+        };
+        let draft = match (self.dc, self.format) {
+            (false, _) => {
+                Description::Cloud(Draft::new(if desc.is_null() { &empty } else { desc })?)
+            }
+            (true, EditFormat::Markdown) => Description::Wiki(WikiDraft::new(raw)?),
+            _ => Description::Native,
+        };
+        let initial = match &draft {
+            Description::Cloud(d) => d.markdown(),
+            Description::Wiki(d) => d.markdown(),
+            Description::Native => raw,
+        };
         let path = self.dir.path().join("issue.md");
         let body = format!(
             "---\nsummary: {}\n---\n{}\n",
             json!(summary.as_str().unwrap_or_default()),
-            draft.markdown()
+            initial
         );
         fs::write(&path, body)?;
         let status = Command::new(&self.command[0])
@@ -112,7 +164,21 @@ impl Editor {
         if header.summary.trim().is_empty() {
             return Err("Specify a nonempty summary".into());
         }
-        let mut description = draft.restore(markdown, allow_lossy)?;
+        let mut description = match draft {
+            Description::Cloud(d) => d.restore(markdown, allow_lossy)?,
+            Description::Wiki(d) => Value::String(d.restore(markdown, allow_lossy)?),
+            Description::Native => {
+                let text = markdown.strip_suffix('\n').unwrap_or(markdown);
+                if text == raw.replace("\r\n", "\n") {
+                    desc.clone()
+                } else {
+                    Value::String(text.to_owned())
+                }
+            }
+        };
+        if description == "" && desc != "" {
+            description = Value::Null;
+        }
         if description["content"] == json!([]) && (desc.is_null() || desc["content"] != json!([])) {
             description = Value::Null;
         }

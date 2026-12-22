@@ -1352,3 +1352,60 @@ esac
     assert_eq!(preview["body"]["fields"], json!({"description":null}));
     server.join().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn dc_editor_preserves_wiki_macros_and_supports_native_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("editor.sh");
+    std::fs::write(
+        &script,
+        r#"set -eu
+case "$1" in
+  markdown) grep -q '^## Title' "$2" && grep -q 'jira-wiki:' "$2" || exit 1 ;;
+  *) grep -q '^h2. Title' "$2" && grep -q '{panel}' "$2" || exit 1 ;;
+esac
+sed 's/Title/New/' "$2" > "$2.tmp" && mv "$2.tmp" "$2"
+"#,
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let original = "h2. Title\n\n{panel}\n*Body*\n{panel}";
+    let server = std::thread::spawn(move || {
+        for method in ["GET", "GET", "PUT", "GET", "GET"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, &format!("{method} /rest/api/2/issue/QA-1"));
+            let data = if method == "PUT" {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"fields":{"description":original.replace("Title","New")}})
+                );
+                json!({"ok":true})
+            } else {
+                json!({"id":"100","fields":{"updated":"old","summary":"Demo","description":original}})
+            };
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |mode: &str, args: &[&str]| {
+        exec(
+            cli()
+                .env("TMPDIR", dir.path())
+                .env("JIRA_HOST", &host)
+                .env("JIRA_TYPE", "dc")
+                .env("EDITOR", format!("/bin/sh '{}' {mode}", script.display()))
+                .args(["issue", "edit", "QA-1", "--editor"])
+                .args(args),
+            0,
+        )
+    };
+    assert_eq!(run("markdown", &["--yes"])["ok"], true);
+    for mode in ["wiki", "plain"] {
+        assert_eq!(
+            run(mode, &["--description-format", mode, "--dry-run"])["body"]["fields"]["description"],
+            original.replace("Title", "New")
+        );
+    }
+    server.join().unwrap();
+}
