@@ -22,12 +22,25 @@ fn parser(op: &Operation) -> Command {
         .arg(Arg::new("profile").long("profile").short('p'))
 }
 
-fn flag<'a>(op: &Operation, field: &'a Field) -> &'a str {
-    match (op.streaming, field.name.as_str()) {
+fn flag(streaming: bool, name: &str) -> &str {
+    match (streaming, name) {
         (true, "limit") => "api-limit",
         (true, "offset") => "api-offset",
         (_, name) => name,
     }
+}
+
+pub fn schema_flags(mut schema: Value) -> Value {
+    let streaming = schema["streaming"] == true;
+    if let Some(fields) = schema["fields"].as_array_mut() {
+        for field in fields {
+            if let Some(name) = field["name"].as_str() {
+                let option = format!("--{}", flag(streaming, name));
+                field["flag"] = json!(option);
+            }
+        }
+    }
+    schema
 }
 
 pub fn operation(op: &Operation) -> Command {
@@ -47,7 +60,7 @@ pub fn operation(op: &Operation) -> Command {
     }
     let mut i = 0;
     for field in &op.fields {
-        let n = &flag(op, field).to_owned();
+        let n = &flag(op.streaming, &field.name).to_owned();
         let mut arg = Arg::new(n).long(n).help(format!(
             "{} · {}{}",
             field.location,
@@ -202,7 +215,7 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
     )?;
     let mut values = Args::default();
     for f in &op.fields {
-        let mut arg = m.get_one::<String>(flag(&op, f));
+        let mut arg = m.get_one::<String>(flag(op.streaming, &f.name));
         if f.location == "path" {
             arg = arg.or_else(|| m.get_one::<String>(&format!("pos-{}", f.name)))
         }

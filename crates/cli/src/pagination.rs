@@ -182,19 +182,16 @@ impl Options {
                 .ok_or("Missing collection in Jira response")?;
             let count = items.len();
             fetched += count;
-            let last = plan
-                .last
-                .as_deref()
-                .and_then(|path| {
-                    page.pointer(path).and_then(Value::as_bool).map(|v| {
-                        if path == "/pageInfo/hasNextPage" {
-                            !v
-                        } else {
-                            v
-                        }
-                    })
+            let explicit_last = plan.last.as_deref().and_then(|path| {
+                page.pointer(path).and_then(Value::as_bool).map(|v| {
+                    if path == "/pageInfo/hasNextPage" {
+                        !v
+                    } else {
+                        v
+                    }
                 })
-                .unwrap_or(false);
+            });
+            let last = explicit_last == Some(true);
             let total = number(&page, &plan.total);
             let next = if last {
                 None
@@ -225,6 +222,24 @@ impl Options {
                     _ => None,
                 }
             };
+            let has_more = if !self.pages && count.saturating_sub(skip) > remaining {
+                Some(true)
+            } else if let Some(last) = explicit_last {
+                Some(!last)
+            } else if plan.kind == "cursor" {
+                Some(next.is_some())
+            } else if plan.kind == "offset" {
+                total.map(|n| {
+                    number(&page, &plan.start)
+                        .unwrap_or(at)
+                        .saturating_add(count)
+                        .saturating_sub(base)
+                        < n
+                })
+            } else {
+                None
+            };
+            rows.page(total, has_more);
             if self.pages {
                 rows.push(page)?;
                 remaining = remaining.saturating_sub(count);
@@ -255,7 +270,7 @@ impl Options {
                 .map(str::to_owned)
                 .unwrap_or_else(|| v.to_string());
             if !visited.insert(position.clone()) {
-                break;
+                return Err("Jira returned a repeated pagination position".into());
             }
             at = position.parse().unwrap_or_default();
             if matches!(

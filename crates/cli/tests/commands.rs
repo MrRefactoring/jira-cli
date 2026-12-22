@@ -410,17 +410,30 @@ fn jsm_participant_pagination_sends_only_one_change() {
                 "--page-size",
                 "1",
                 "--all",
+                "--with-meta",
                 "--yes",
             ]),
             0,
         );
         server.join().unwrap();
-        assert_eq!(result, json!([{"name":"u0"},{"name":"u1"}]));
+        assert_eq!(result["data"], json!([{"name":"u0"},{"name":"u1"}]));
+        assert_eq!(result["meta"]["requests"], 2);
+        assert_eq!(result["meta"]["hasMore"], false);
     }
 }
 
 #[test]
 fn native_paging_arguments_are_distinct_from_cli_bounds() {
+    let schema = exec(cli().args(["schema", "cloud", "audit-records", "list"]), 0);
+    for name in ["limit", "offset"] {
+        let field = schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap();
+        assert_eq!(field["flag"], format!("--api-{name}"));
+    }
     let result = exec(
         cli().args([
             "api",

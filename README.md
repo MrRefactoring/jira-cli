@@ -173,6 +173,10 @@ The CLI reads the frozen IDs and checks the destination project, issue type and 
 
 ## API pagination
 
+Use `jira schema cloud audit-records list` to see the CLI flag for each field. The `name` and `wire` values describe the SDK field and HTTP parameter. Use `flag` when you construct a command.
+
+For generated JSON operations, `--with-meta` includes the number of API requests. During pagination the CLI includes `total` when Jira provides it. It reports `hasMore` when the response or a local cutoff establishes whether more items exist. A repeated pagination position stops the command with an error.
+
 For one JSON response, `--jq` receives the original response object. For example, `jira api cloud issues get QA-1 --jq '.fields.summary' -r` prints the summary. When pagination selects items, `--jq` receives the collection and `--jq-each` processes each item.
 
 By default, generated commands return one Jira response. For the 215 operations with pagination metadata, use `--all`, `--limit`, `--offset` or `--paginate OFFSET:LIMIT` to collect items. Use `--pages` to preserve whole response envelopes. With `--pages`, limits stop at page boundaries. The native `limit` and `offset` parameters on these operations use `--api-limit` and `--api-offset`. Use `--page-size` if the endpoint supports it.

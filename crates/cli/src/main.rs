@@ -148,12 +148,14 @@ fn schema(path: &[String], all: bool) -> Result<Value> {
         prefix.join(" ")
     };
     if !search && prefix.len() == 3 {
-        return Ok(serde_json::to_value(generated::find(&key)?)?);
+        return Ok(api::schema_flags(serde_json::to_value(generated::find(
+            &key,
+        )?)?));
     }
     if all {
         return Ok(Value::Array(
             generated::catalog()
-                .map(|(_, l)| serde_json::from_str(l))
+                .map(|(_, l)| serde_json::from_str(l).map(api::schema_flags))
                 .collect::<serde_json::Result<_>>()?,
         ));
     }

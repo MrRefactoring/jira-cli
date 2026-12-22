@@ -113,6 +113,9 @@ pub struct Pipeline<'a> {
     filter: Option<Filter>,
     rows: Rows,
     input: Vec<Value>,
+    requests: usize,
+    total: Option<usize>,
+    has_more: Option<bool>,
     started: std::time::Instant,
 }
 impl<'a> Pipeline<'a> {
@@ -128,8 +131,16 @@ impl<'a> Pipeline<'a> {
             filter,
             rows: Rows::new(cli, output, fields, no_headers)?,
             input: vec![],
+            requests: 0,
+            total: None,
+            has_more: None,
             started: std::time::Instant::now(),
         })
+    }
+    pub fn page(&mut self, total: Option<usize>, has_more: Option<bool>) {
+        self.requests += 1;
+        self.total = total.or(self.total);
+        self.has_more = has_more;
     }
     pub fn push(&mut self, row: Value) -> Result<()> {
         if self.output.jq.is_some() {
@@ -150,6 +161,7 @@ impl<'a> Pipeline<'a> {
         compact: bool,
         p: &jira_rs_cli_core::Profile,
     ) -> Result<()> {
+        self.page(None, None);
         self.push(value)?;
         self.complete(compact, p, true)
     }
@@ -181,6 +193,15 @@ impl<'a> Pipeline<'a> {
             })?;
         }
         let mut meta = json!({"count":self.rows.count,"durationMs":self.started.elapsed().as_millis(),"deployment":p.deployment});
+        if self.requests > 0 {
+            meta["requests"] = json!(self.requests);
+        }
+        if let Some(total) = self.total {
+            meta["total"] = json!(total);
+        }
+        if let Some(more) = self.has_more {
+            meta["hasMore"] = json!(more);
+        }
         if let Some(name) = &p.profile {
             meta["profile"] = json!(name);
         }
