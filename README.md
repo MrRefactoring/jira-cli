@@ -69,7 +69,7 @@ show = "issue view $1"
 mine = "bugs --assignee @me $@"
 ```
 
-Project files can select an existing profile. They cannot set a host, credentials or a read-only policy. An alias expands into CLI arguments. It cannot run a shell, replace a built-in command or supply `--yes`. Pass confirmation yourself. Use `jira alias set mine 'issue list --assignee @me'` to save a global alias. Inspect aliases with `jira alias list` or `jira alias view mine`. Use `jira alias remove mine` to delete a global alias.
+Project files can select an existing profile. They cannot set a host, credentials or a read-only policy. An alias expands into CLI arguments. It cannot run a shell, replace a built-in command or supply `--yes`. Pass confirmation yourself. Project aliases cannot switch branches, manage credentials, change global settings, clear local data or set output file paths. Use `jira alias set mine 'issue list --assignee @me'` to save a global alias. Inspect aliases with `jira alias list` or `jira alias view mine`. Use `jira alias remove mine` to delete a global alias.
 
 ```sh
 jira bugs --limit 10 --fields @sprint

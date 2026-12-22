@@ -31,7 +31,7 @@ pub enum Action {
         about = "Create an issue with fields or a JSON document"
     )]
     Create(Change),
-    #[command(about = "Move one Cloud issue to a project and issue type")]
+    #[command(about = "Move a Cloud issue or plan a move by JQL")]
     Move(movement::Move),
     #[command(about = "Switch to an existing local branch for this issue")]
     Checkout(crate::git::Switch),

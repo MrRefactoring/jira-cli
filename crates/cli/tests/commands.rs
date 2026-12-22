@@ -251,6 +251,10 @@ show="issue view $1"
 a="b"
 b="a"
 unsafe="issue edit J-1 --yes"
+reset="auth logout"
+nested="reset"
+tofile="api /example --output-file=example"
+switch="issue checkout J-1"
 [fields.aliases]
 points="customfield_10"
 [fields.presets]
@@ -271,7 +275,9 @@ sprint=["summary","points"]
         0,
     );
     assert_eq!(r["query"]["fields"], json!(["customfield_10", "priority"]));
-    assert_eq!(run("unsafe", 12)["error"]["code"], "CONFIGURATION");
+    for alias in ["unsafe", "nested", "tofile", "switch"] {
+        assert_eq!(run(alias, 12)["error"]["code"], "CONFIGURATION");
+    }
     assert_eq!(run("a", 12)["error"]["code"], "CONFIGURATION");
     assert_eq!(
         run("--no-config show A-1", 2)["error"]["code"],

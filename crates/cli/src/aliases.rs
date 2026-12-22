@@ -105,11 +105,17 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
     ) {
         return Ok(cli);
     }
+    let config = if cli.no_config {
+        Config::default()
+    } else {
+        Config::load()?
+    };
     let project = if cli.no_config {
         Project::default()
     } else {
-        Project::load(&Config::load()?, cli.config.as_deref())?
+        Project::load(&config, cli.config.as_deref())?
     };
+    let mut local = false;
     let mut seen = BTreeSet::new();
     while let Cmd::External(args) = &cli.cmd {
         let name = &args[0];
@@ -120,8 +126,43 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
         if !seen.insert(name.clone()) {
             return Err(Failure::config("Alias cycle").into());
         }
+        local |= config.aliases.get(name) != Some(command);
         let parts = substitute(validate(name, command)?, &args[1..])?;
+        if local
+            && parts.iter().any(|arg| {
+                matches!(
+                    arg.split('=').next(),
+                    Some("--output-file" | "--meta-file" | "--overwrite")
+                )
+            })
+        {
+            return Err(Failure::config("Use a direct command to write files").into());
+        }
         let mut next = Cli::try_parse_from(std::iter::once("jira".to_string()).chain(parts))?;
+        if local
+            && (matches!(
+                &next.cmd,
+                Cmd::Init { .. }
+                    | Cmd::Auth {
+                        action: crate::auth::Action::Login { .. }
+                            | crate::auth::Action::Logout
+                            | crate::auth::Action::Switch { .. }
+                    }
+                    | Cmd::Alias {
+                        action: Action::Set { .. } | Action::Remove { .. }
+                    }
+                    | Cmd::Issue {
+                        action: crate::issues::Action::Start(_)
+                            | crate::issues::Action::Checkout(_)
+                    }
+                    | Cmd::Plan { clear: Some(_) }
+            ) || matches!(&next.cmd,Cmd::Cache{action} if action=="clear"))
+        {
+            return Err(Failure::config(
+                "Use a direct command to change local settings, branches or stored data",
+            )
+            .into());
+        }
         next.yes |= cli.yes;
         next.dry_run |= cli.dry_run;
         next.read_only |= cli.read_only;
