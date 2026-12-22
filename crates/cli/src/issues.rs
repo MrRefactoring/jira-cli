@@ -8,6 +8,7 @@ use std::io::Write;
 use std::num::NonZeroU32;
 
 mod assets;
+mod editor;
 mod movement;
 mod text;
 mod uploads;
@@ -106,11 +107,22 @@ pub enum Action {
         target: crate::git::Target,
         #[command(flatten)]
         change: Box<Change>,
+        #[arg(
+            long,
+            requires = "editor",
+            help = "Allow removal of protected ADF nodes"
+        )]
+        allow_lossy: bool,
     },
 }
 
 #[derive(Args)]
 pub struct Change {
+    #[arg(
+        long,
+        help = "Edit a Cloud summary and Markdown description in VISUAL or EDITOR"
+    )]
+    editor: bool,
     #[command(flatten)]
     files: uploads::Files,
     #[arg(long)]
@@ -585,6 +597,17 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             );
             let op = generated::find(&cmd)?;
             guard(p.read_only, &op.method, cli.yes, cli.dry_run)?;
+            if change.editor
+                && matches!(
+                    action,
+                    Action::Create {
+                        upload_assets: true,
+                        ..
+                    }
+                )
+            {
+                return Err("Use --upload-assets separately from --editor".into());
+            }
             change.files.validate(change.input.as_deref())?;
             let mut payload = if let Some(file) = &change.input {
                 api::input(file)?
@@ -647,48 +670,82 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .updates
                 .apply(cli, &p, issue_key.as_deref(), &mut payload)
                 .await?;
-            let fields = &payload["fields"];
-            if asset_description.is_some_and(|body| fields["description"] != body) {
-                return Err("Do not override an image description with another field".into());
-            }
-            if !edit {
-                for key in ["project", "issuetype", "summary"] {
-                    if fields.get(key).is_none_or(Value::is_null) {
-                        return Err(format!("Missing {key}").into());
+            let editor = if change.editor {
+                Some(editor::Editor::new(cli, &p, issue_key.as_deref()).await?)
+            } else {
+                None
+            };
+            let result: Result<()> = async {
+                if let Some(editor) = &editor {
+                    let allow_lossy = matches!(
+                        action,
+                        Action::Edit {
+                            allow_lossy: true,
+                            ..
+                        }
+                    );
+                    editor.edit(&mut payload, allow_lossy)?;
+                    if edit && payload == json!({"fields":{}}) && files.paths.is_empty() {
+                        return emit(&json!({"changed":false}), cli.compact);
                     }
                 }
-            }
-            let mut args = generated::Args::default();
-            for f in &op.fields {
-                if f.location == "path"
-                    && let Some(key) = &issue_key
+                let fields = &payload["fields"];
+                if asset_description.is_some_and(|body| fields["description"] != body) {
+                    return Err("Do not override an image description with another field".into());
+                }
+                if !edit {
+                    for key in ["project", "issuetype", "summary"] {
+                        if fields.get(key).is_none_or(Value::is_null) {
+                            return Err(format!("Missing {key}").into());
+                        }
+                    }
+                }
+                let mut args = generated::Args::default();
+                for f in &op.fields {
+                    if f.location == "path"
+                        && let Some(key) = &issue_key
+                    {
+                        args.0.insert(f.name.clone(), json!(key));
+                    }
+                    if matches!(f.location.as_str(), "body" | "extends") {
+                        args.0.insert(f.name.clone(), payload.clone());
+                    }
+                }
+                let c = client()?;
+                let mut req = generated::request(&c, &cmd, args)?;
+                req.body = Some(jira::core::Body::Json(payload));
+                let upload = if files.paths.is_empty() {
+                    None
+                } else {
+                    Some(files.prepare(cli, &p).await?)
+                };
+                if let (Some(editor), Some(key)) = (&editor, &issue_key)
+                    && !cli.dry_run
                 {
-                    args.0.insert(f.name.clone(), json!(key));
+                    editor.check(&p, key).await?;
                 }
-                if matches!(f.location.as_str(), "body" | "extends") {
-                    args.0.insert(f.name.clone(), payload.clone());
+                let Some(upload) = upload else {
+                    return api::send(&c, &req, cli.dry_run, false, cli.compact).await;
+                };
+                if cli.dry_run {
+                    let mut preview = api::preview(&req);
+                    preview["upload"] = upload.preview();
+                    if let Some(assets) = assets {
+                        let body = json!({"fields":{"description":assets.preview()?}});
+                        preview["afterUpload"] = json!({"method":"PUT","body":body});
+                    }
+                    return emit(&preview, cli.compact);
                 }
+                let result = c.send_raw(&req).await?;
+                upload
+                    .after_change(cli, &p, result, issue_key.as_deref(), assets)
+                    .await
             }
-            let c = client()?;
-            let mut req = generated::request(&c, &cmd, args)?;
-            req.body = Some(jira::core::Body::Json(payload));
-            if files.paths.is_empty() {
-                return api::send(&c, &req, cli.dry_run, false, cli.compact).await;
+            .await;
+            match editor {
+                Some(editor) => editor.finish(result),
+                None => result,
             }
-            let upload = files.prepare(cli, &p).await?;
-            if cli.dry_run {
-                let mut preview = api::preview(&req);
-                preview["upload"] = upload.preview();
-                if let Some(assets) = assets {
-                    preview["afterUpload"] =
-                        json!({"method":"PUT","body":{"fields":{"description":assets.preview()?}}});
-                }
-                return emit(&preview, cli.compact);
-            }
-            let result = c.send_raw(&req).await?;
-            upload
-                .after_change(cli, &p, result, issue_key.as_deref(), assets)
-                .await
         }
     }
 }

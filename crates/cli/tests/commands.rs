@@ -1278,3 +1278,77 @@ fn cloud_asset_links_follow_confirmed_uploads_and_preserve_concurrent_edits() {
     assert_eq!(run(&create, 10)["error"]["code"], "PARTIAL_FAILURE");
     server.join().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn cloud_editor_checks_revisions_and_preserves_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("editor.sh");
+    std::fs::write(
+        &script,
+        r#"set -eu
+case "$1" in
+  change) sed 's/Hello/Goodbye/' "$2" > "$2.tmp" && mv "$2.tmp" "$2" ;;
+  remove) sed '/Hello/d' "$2" > "$2.tmp" && mv "$2.tmp" "$2" ;;
+  noop) exit 0 ;;
+esac
+"#,
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let get = "GET /rest/api/3/issue/QA-1?";
+        let put = "PUT /rest/api/3/issue/QA-1 ";
+        let mention = json!({"type":"mention","attrs":{"id":"55"}});
+        for (i, request) in [get, get, get, put, get, get, get, get]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            let data = if request == put {
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    value["fields"]["description"]["content"][0]["content"],
+                    json!([{"type":"text","text":"Goodbye "},mention])
+                );
+                assert!(value["fields"].get("summary").is_none());
+                json!({"ok":true})
+            } else {
+                json!({"id":"100","fields":{"updated":if i==5{"new"}else{"old"},"summary":"test: #1","description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Hello "},mention]}]}}})
+            };
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |mode: &str, args: &[&str], code| {
+        exec(
+            cli()
+                .env("TMPDIR", dir.path())
+                .env("JIRA_HOST", &host)
+                .env("EDITOR", format!("/bin/sh '{}' {mode}", script.display()))
+                .args(["issue", "edit", "QA-1", "--editor"])
+                .args(args),
+            code,
+        )
+    };
+    assert_eq!(run("noop", &["--yes"], 0)["changed"], false);
+    assert_eq!(run("change", &["--yes"], 0)["ok"], true);
+    let conflict = run("change", &["--yes"], 6);
+    let path = conflict["error"]["message"]
+        .as_str()
+        .unwrap()
+        .split_once("Draft saved at ")
+        .unwrap()
+        .1;
+    assert!(std::fs::read_to_string(path).unwrap().contains("Goodbye"));
+    assert!(
+        run("remove", &["--yes"], 2)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-lossy")
+    );
+    let preview = run("remove", &["--allow-lossy", "--dry-run"], 0);
+    assert_eq!(preview["body"]["fields"], json!({"description":null}));
+    server.join().unwrap();
+}

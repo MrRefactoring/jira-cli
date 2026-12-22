@@ -104,6 +104,20 @@ Use `--description-format` with `issue create` or `--format` with `issue comment
 
 The converter supports headings, paragraphs, emphasis, links, lists, quotes, rules and code. Unsupported structures such as HTML and tables stop the command before submission. No external images are fetched. Use `--input` for native issue JSON. These conversion flags apply to new content only.
 
+### Edit Cloud issues in a text editor
+
+```sh
+export VISUAL="code --wait"
+jira issue create --project OPS --type Task --editor --dry-run
+jira issue edit OPS-42 --editor --dry-run
+```
+
+Set `VISUAL` or `EDITOR` to a command that waits for the file to close. Edit `summary` in the YAML header and the description in Markdown. Other fields come from the request. The editor runs last. Use `--yes` for a write. Each run opens a new draft, including after a preview.
+
+Keep code spans such as `jira-adf:1:mention` intact. They represent original ADF content, including mentions, smart links, media and blocks that cannot round-trip through Markdown. Keep block markers in separate paragraphs. Removing a marker requires `--allow-lossy`. Duplicate or unknown markers stop the edit. Use `--upload-assets` separately.
+
+Editing an existing issue reads Jira even for a preview. An unchanged draft with no other changes sends no update. Before writing, the CLI reads the issue again. If it detects a conflict, it exits with code 6. This check cannot prevent changes between the last read and the write. On failure, review the local draft at the reported path. Reopen the issue and copy your edits into the fresh draft without copying old markers. Delete the saved draft when finished.
+
 ### Upload Markdown images
 
 Use `--description-file` for a new issue or `--body-file` for a comment. A document can contain Markdown such as `![Response time](images/chart.png)`. Add `--upload-assets` explicitly to include the image.
