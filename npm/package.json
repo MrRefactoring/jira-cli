@@ -11,9 +11,10 @@
   "engines": {
     "node": ">=22"
   },
+  "type": "module",
   "bin": {
-    "jira": "bin/jira.cjs",
-    "jrs": "bin/jrs.cjs"
+    "jira": "bin/jira.js",
+    "jrs": "bin/jrs.js"
   },
   "files": [
     "bin"

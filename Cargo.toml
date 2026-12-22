@@ -21,4 +21,7 @@ jira-rs-cli-api = { path = "crates/api", version = "=0.1.0" }
 jira-rs-cli-core = { path = "crates/core", version = "=0.1.0" }
 
 [profile.release]
+opt-level = "z"
+lto = "thin"
+panic = "unwind"
 strip = "symbols"

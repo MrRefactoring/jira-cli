@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ const libc = process.platform === 'linux'
   : '';
 const target = `${process.platform}-${process.arch}${libc}`;
 const root = await mkdtemp(join(tmpdir(), 'jira-npm-'));
-const work = join(root, 'consumer');
+const work = join(root, 'test consumer');
 const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], {
   cwd: work, encoding: 'utf8',
 });
@@ -23,7 +23,7 @@ try {
   execFileSync(process.execPath, ['stage.mjs', target, source, native]);
   const pack = dir => npm('pack', dir, '--silent', '--ignore-scripts').trim();
   npm('install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', pack(process.cwd()), pack(native));
-  const launcher = join(work, 'node_modules', manifest.name, 'bin', 'jira.cjs');
+  const launcher = join(work, 'node_modules', manifest.name, manifest.bin.jira);
   const run = (...args) => execFileSync(process.execPath, [launcher, ...args], { encoding: 'utf8' });
   assert.equal(JSON.parse(run('version')).version, manifest.version);
   for (const name of ['jira', 'jrs']) {
@@ -38,6 +38,12 @@ try {
   }
   const preview = JSON.parse(run('api', 'cloud', 'issues', 'get', 'DEMO-1', '--dry-run'));
   assert.equal(preview.path, '/rest/api/3/issue/DEMO-1');
+  const packageName = `@jira.js/cli-${target}`;
+  const nativeManifest = join(work, 'node_modules', packageName, 'package.json');
+  await writeFile(nativeManifest, JSON.stringify({ name: packageName, version: '0.0.0-mismatch' }));
+  const mismatch = spawnSync(process.execPath, [launcher, 'version'], { encoding: 'utf8' });
+  assert.equal(mismatch.status, 1);
+  assert.ok(mismatch.stderr.includes(`${packageName}@${manifest.version}`));
   console.log(`Verified ${manifest.name}@${manifest.version} on ${target}`);
 } finally {
   await rm(root, { recursive: true, force: true });
