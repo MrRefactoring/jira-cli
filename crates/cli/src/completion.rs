@@ -24,7 +24,7 @@ fn branch(name: &str, prefix: &str, words: &[String]) -> Command {
         {
             let key = format!("{prefix}{child}");
             if let Ok(op) = generated::find(&key) {
-                return api::parser(&op).name(child);
+                return api::operation(&op);
             }
             return branch(child, &format!("{key} "), rest);
         }

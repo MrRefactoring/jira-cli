@@ -9,13 +9,24 @@ use jira_rs_cli_core::guard;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 
-pub fn parser(op: &Operation) -> Command {
-    let mut cmd = Command::new(format!("jira api {}", op.command))
-        .about(format!("{} {} ({})", op.method, op.path, op.stability));
-    for name in ["dry-run", "yes", "read-only", "json", "compact", "raw"] {
+fn parser(op: &Operation) -> Command {
+    let mut cmd = operation(op).name(format!("jira api {}", op.command));
+    for name in ["dry-run", "yes", "read-only", "json", "compact"] {
         cmd = cmd.arg(Arg::new(name).long(name).action(ArgAction::SetTrue));
     }
-    cmd = cmd.arg(Arg::new("profile").long("profile").short('p'));
+    cmd.arg(Arg::new("profile").long("profile").short('p'))
+}
+
+pub fn operation(op: &Operation) -> Command {
+    let mut cmd = Command::new(
+        op.command
+            .split_whitespace()
+            .next_back()
+            .unwrap()
+            .to_owned(),
+    )
+    .about(format!("{} {} ({})", op.method, op.path, op.stability))
+    .arg(Arg::new("raw").long("raw").action(ArgAction::SetTrue));
     let mut i = 0;
     for field in &op.fields {
         let n = &field.name;
