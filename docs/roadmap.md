@@ -11,7 +11,7 @@ Milestones are acceptance gates. Version numbers follow tested functionality.
 
 ## Implementation progress
 
-The 0.1.0 branch includes Git issue context, local branch creation and checkout, optional transitions and resumable JQL move plans for Cloud. Expand bulk recovery to other mutations and verify the supported workflows against real test sites. Text conversion, attachments, interactive flows, migration helpers, optional TUI and distribution checks remain open. Stabilize the 1.0 contract after these checks.
+The 0.1.0 branch includes Git issue context, local branch creation and checkout, optional transitions, streaming attachment uploads and resumable JQL move plans for Cloud. Expand bulk recovery to other mutations and verify the supported workflows against real test sites. Text conversion, Markdown assets, interactive flows, migration helpers, optional TUI and distribution checks remain open. Stabilize the 1.0 contract after these checks.
 
 ## Performance targets
 

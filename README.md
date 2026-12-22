@@ -8,7 +8,7 @@ This project is in development. No packages have been released. The current `jir
 
 ## Build and explore
 
-Use Rust 1.91 or later. These examples do not contact Jira.
+Use Rust 1.91 or later. Read the [manual page](docs/man/jira.1) with `man ./docs/man/jira.1`. These examples do not contact Jira.
 
 ```sh
 cargo build --release --locked --bins
