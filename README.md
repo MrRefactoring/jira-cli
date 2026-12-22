@@ -52,7 +52,11 @@ Run `cargo test --locked --workspace`. To regenerate, use [apis-code-gen](https:
 
 ## Profiles and field metadata
 
-Use `jira auth login -p demo` to verify an existing profile and save its credential in the operating system store. Supply a Data Center PAT or use a Cloud account with an email in the profile. Use `--with-token` for standard input. Run `jira auth logout -p demo` to remove the saved credential. The CLI has no plaintext fallback. For automation, use an isolated environment with `JIRA_HOST`, `JIRA_TYPE` and the credentials for that site.
+Use `jira auth login -p demo` to verify a Data Center PAT or a Cloud API token against the configured Jira site. For Cloud, set `--email` when you create the profile. The command prompts for the token or reads it from standard input with `--with-token`. After verification, the CLI saves the token in the operating system credential store. Run `jira auth logout -p demo` to remove the stored credential.
+
+The CLI sends authenticated requests directly to the configured Jira site or the relevant Atlassian API. No service operated by the CLI maintainers receives the token. The CLI does not write tokens to TOML or SQLite and has no plaintext fallback.
+
+For Cloud automation without a saved profile, supply `JIRA_HOST`, `JIRA_TYPE=cloud`, `JIRA_EMAIL` and `JIRA_API_TOKEN` in the process environment. The CLI does not persist the environment token.
 
 Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. If a cached lookup fails, `field view` refreshes the catalog once. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs.
 

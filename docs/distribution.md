@@ -23,5 +23,5 @@ The manual Package rehearsal workflow uses six native runners and two Alpine Lin
 - Match the workspace version, wrapper version and eight optional package versions.
 - Build the native targets on their matching runners. Validate the Linux C library and architecture before staging a binary.
 - Include license notices, checksums and provenance with the binaries.
-- Confirm ownership of the npm scope and Cargo names. Check the Cloud authentication policy before distribution.
+- Confirm ownership of the npm scope and Cargo names.
 - Verify the packages on each platform before promoting a release. Require explicit maintainer approval for publication.
