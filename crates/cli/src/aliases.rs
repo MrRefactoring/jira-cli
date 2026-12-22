@@ -132,11 +132,19 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
             && parts.iter().any(|arg| {
                 matches!(
                     arg.split('=').next(),
-                    Some("--output-file" | "--meta-file" | "--overwrite")
+                    Some(
+                        "--output-file"
+                            | "--meta-file"
+                            | "--overwrite"
+                            | "--upload-assets"
+                            | "--body-file"
+                            | "--description-file"
+                            | "--attach"
+                    )
                 )
             })
         {
-            return Err(Failure::config("Use a direct command to write files").into());
+            return Err(Failure::config("Use a direct command for local files").into());
         }
         let mut next = Cli::try_parse_from(std::iter::once("jira".to_string()).chain(parts))?;
         if local

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 
-#[derive(Args, Default)]
+#[derive(Args, Default, Clone)]
 #[group(skip)]
 pub struct Files {
     #[arg(
@@ -18,7 +18,7 @@ pub struct Files {
     )]
     pub paths: Vec<PathBuf>,
     #[arg(long, value_name = "NAME")]
-    stdin_name: Option<String>,
+    pub(super) stdin_name: Option<String>,
 }
 
 pub struct Upload {
@@ -176,6 +176,7 @@ impl Upload {
         p: &Profile,
         result: Value,
         existing: Option<&str>,
+        assets: Option<super::assets::Assets>,
     ) -> Result<()> {
         let key = result["key"]
             .as_str()
@@ -199,6 +200,14 @@ impl Upload {
                 ),
             )
         })?;
+        if let Some(assets) = assets {
+            assets.update(p, key, &attachments).await.map_err(|_| {
+                super::assets::partial(
+                    key,
+                    "Issue and files saved. Check the description before editing links.",
+                )
+            })?;
+        }
         emit(
             &json!({"key":key,"issue":result,"attachments":attachments}),
             cli.compact,

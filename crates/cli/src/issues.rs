@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::num::NonZeroU32;
 
+mod assets;
 mod movement;
 mod text;
 mod uploads;
@@ -37,15 +38,29 @@ pub enum Action {
         change: Box<Change>,
         #[arg(long)]
         description: Option<String>,
-        #[arg(long = "description-format", requires = "description", value_enum)]
+        #[arg(long, conflicts_with = "description")]
+        description_file: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            help = "Upload local Markdown images from the document directory"
+        )]
+        upload_assets: bool,
+        #[arg(long = "description-format", value_enum)]
         description_format: Option<text::Format>,
     },
     #[command(about = "Add a comment to an issue")]
     Comment {
         #[command(flatten)]
         target: crate::git::Target,
-        #[arg(long)]
-        body: String,
+        #[arg(long, required_unless_present = "body_file")]
+        body: Option<String>,
+        #[arg(long, conflicts_with = "body")]
+        body_file: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            help = "Upload local Markdown images from the document directory"
+        )]
+        upload_assets: bool,
         #[arg(long, default_value = "markdown", value_enum)]
         format: text::Format,
     },
@@ -319,6 +334,8 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
         Action::Comment {
             target,
             body,
+            body_file,
+            upload_assets,
             format,
         } => {
             let key = target.resolve(cli, true)?;
@@ -326,8 +343,39 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 return Err("Expected an issue key or ID".into());
             }
             guard(p.read_only, "POST", cli.yes, cli.dry_run)?;
-            let payload = json!({"body":format.convert(body,dc)?});
+            let mut files = uploads::Files::default();
+            let (mut text, assets) = assets::render(
+                body.as_deref(),
+                body_file.as_deref(),
+                *format,
+                *upload_assets,
+                dc,
+                &mut files,
+            )?;
             let c = client()?;
+            let mut preview = None;
+            let mut uploaded = None;
+            if !files.paths.is_empty() {
+                let upload = files.prepare(cli, &p).await?;
+                if cli.dry_run {
+                    preview = Some(upload.preview());
+                    if let Some(assets) = assets {
+                        text = assets.preview()?;
+                    }
+                } else {
+                    let result = upload.send(&p, &key).await?;
+                    if let Some(assets) = assets {
+                        text = assets.linked(&p, &result).map_err(|_| {
+                            assets::partial(
+                                &key,
+                                "Files uploaded. Cannot identify attachment links.",
+                            )
+                        })?;
+                    }
+                    uploaded = Some(result);
+                }
+            }
+            let payload = json!({"body":text});
             let mut req = generated::request(
                 &c,
                 &format!("{} comments add", p.deployment),
@@ -340,6 +388,21 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 ),
             )?;
             req.body = Some(jira::core::Body::Json(payload));
+            if let Some(upload) = preview {
+                let mut out = api::preview(&req);
+                out["upload"] = upload;
+                return emit(&out, cli.compact);
+            }
+            if let Some(attachments) = uploaded {
+                let comment = c
+                    .send_raw(&req)
+                    .await
+                    .map_err(|_| assets::partial(&key, "Files uploaded. Comment unconfirmed."))?;
+                return emit(
+                    &json!({"key":key,"comment":comment,"attachments":attachments}),
+                    cli.compact,
+                );
+            }
             api::send(&c, &req, cli.dry_run, false, cli.compact).await
         }
         Action::Attach { target, files } => {
@@ -534,16 +597,34 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .or_insert(json!({}))
                 .as_object_mut()
                 .ok_or("Expected a fields object")?;
+            let mut files = change.files.clone();
+            let mut assets = None;
+            let mut asset_description = None;
             if let Action::Create {
-                description: Some(value),
+                description,
+                description_file,
                 description_format,
+                upload_assets,
                 ..
             } = action
+                && (description.is_some()
+                    || description_file.is_some()
+                    || description_format.is_some()
+                    || *upload_assets)
             {
-                fields.insert(
-                    "description".into(),
-                    description_format.unwrap_or_default().convert(value, dc)?,
-                );
+                let (body, links) = assets::render(
+                    description.as_deref(),
+                    description_file.as_deref(),
+                    description_format.unwrap_or_default(),
+                    *upload_assets,
+                    dc,
+                    &mut files,
+                )?;
+                assets = links;
+                if files.paths.len() > change.files.paths.len() {
+                    asset_description = Some(body.clone());
+                }
+                fields.insert("description".into(), body);
             }
             if let Some(v) = &change.summary {
                 fields.insert("summary".into(), json!(v));
@@ -567,6 +648,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .apply(cli, &p, issue_key.as_deref(), &mut payload)
                 .await?;
             let fields = &payload["fields"];
+            if asset_description.is_some_and(|body| fields["description"] != body) {
+                return Err("Do not override an image description with another field".into());
+            }
             if !edit {
                 for key in ["project", "issuetype", "summary"] {
                     if fields.get(key).is_none_or(Value::is_null) {
@@ -588,18 +672,22 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             let c = client()?;
             let mut req = generated::request(&c, &cmd, args)?;
             req.body = Some(jira::core::Body::Json(payload));
-            if change.files.paths.is_empty() {
+            if files.paths.is_empty() {
                 return api::send(&c, &req, cli.dry_run, false, cli.compact).await;
             }
-            let upload = change.files.prepare(cli, &p).await?;
+            let upload = files.prepare(cli, &p).await?;
             if cli.dry_run {
                 let mut preview = api::preview(&req);
                 preview["upload"] = upload.preview();
+                if let Some(assets) = assets {
+                    preview["afterUpload"] =
+                        json!({"method":"PUT","body":{"fields":{"description":assets.preview()?}}});
+                }
                 return emit(&preview, cli.compact);
             }
             let result = c.send_raw(&req).await?;
             upload
-                .after_change(cli, &p, result, issue_key.as_deref())
+                .after_change(cli, &p, result, issue_key.as_deref(), assets)
                 .await
         }
     }

@@ -1143,3 +1143,138 @@ fn descriptions_and_comments_use_the_target_document_format() {
     );
     assert_eq!(create["body"]["fields"]["description"]["type"], "doc");
 }
+
+#[test]
+fn markdown_assets_are_explicit_local_and_deduplicated() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("docs");
+    std::fs::create_dir_all(docs.join("images")).unwrap();
+    std::fs::write(docs.join("images/a.png"), b"img").unwrap();
+    std::fs::write(dir.path().join("outside.png"), b"outside").unwrap();
+    let run = |deployment: &str, md: &str, enabled: bool, code| {
+        std::fs::write(docs.join("text.md"), md).unwrap();
+        let mut c = cli();
+        c.current_dir(dir.path())
+            .env("JIRA_TYPE", deployment)
+            .args([
+                "issue",
+                "comment",
+                "QA-1",
+                "--body-file",
+                "docs/text.md",
+                "--dry-run",
+                "--offline",
+            ]);
+        if enabled {
+            c.arg("--upload-assets");
+        }
+        exec(&mut c, code)
+    };
+    let md = "![Label](images/a.png) ![](images/a.png)";
+    run("cloud", md, false, 2);
+    let preview = run("cloud", md, true, 0);
+    assert_eq!(
+        preview["upload"]["files"],
+        json!([{"name":"a.png","size":3}])
+    );
+    let nodes = &preview["body"]["body"]["content"][0]["content"];
+    assert_eq!(nodes[0]["text"], "Label");
+    assert_eq!(nodes[0]["marks"][0]["attrs"]["href"], "attachment:a.png");
+    assert_eq!(nodes[2]["text"], "a.png");
+    assert_eq!(run("dc", md, true, 0)["body"]["body"], "!a.png! !a.png!");
+    for src in [
+        "../outside.png",
+        "https://example.invalid/a.png",
+        "/etc/photo.png",
+        "images/secret.txt",
+    ] {
+        run("cloud", &format!("![image]({src})"), true, 2);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path().join("outside.png"), docs.join("link.png")).unwrap();
+        run("dc", "![image](link.png)", true, 2);
+    }
+}
+
+#[test]
+fn cloud_asset_links_follow_confirmed_uploads_and_preserve_concurrent_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("plot.png"), b"plot").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let url = format!("{host}/rest/api/3/attachment/content/77");
+    let server = std::thread::spawn(move || {
+        let meta = "GET /rest/api/3/attachment/meta ";
+        let create = "POST /rest/api/3/issue ";
+        let upload = "POST /rest/api/3/issue/QA-1/attachments ";
+        let get = "GET /rest/api/3/issue/QA-1?";
+        let update = "PUT /rest/api/3/issue/QA-1 ";
+        let comment = "POST /rest/api/3/issue/QA-1/comment ";
+        let mut doc = Value::Null;
+        for (i, request) in [
+            meta, create, upload, get, update, meta, upload, comment, meta, create, upload, get,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut socket, _) = listener.accept().unwrap();
+            let bytes = read_request(&socket, request);
+            let payload = if request == meta {
+                json!({"enabled":true,"uploadLimit":50})
+            } else if request == create {
+                doc = serde_json::from_slice::<Value>(&bytes).unwrap()["fields"]["description"]
+                    .clone();
+                assert!(!doc.to_string().contains("attachment:"));
+                json!({"key":"QA-1"})
+            } else if request == upload {
+                json!([{"id":"77","filename":"plot.png"}])
+            } else if request == get {
+                if i == 11 {
+                    doc["content"][0]["content"][0]["text"] = json!("Concurrent edit");
+                }
+                json!({"fields":{"description":doc}})
+            } else {
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                let content = if request == update {
+                    &body["fields"]["description"]
+                } else {
+                    &body["body"]
+                };
+                let link = &content["content"][0]["content"][0];
+                assert_eq!(link["text"], "Chart");
+                assert_eq!(link["marks"][0]["attrs"]["href"], url);
+                json!({"id":"100"})
+            };
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.to_string().len(),payload).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .current_dir(dir.path())
+                .arg("issue")
+                .args(args)
+                .args(["![Chart](plot.png)", "--upload-assets", "--yes"]),
+            code,
+        )
+    };
+    let create = [
+        "create",
+        "--type",
+        "Task",
+        "--project",
+        "QA",
+        "--summary",
+        "Demo",
+        "--description",
+    ];
+    assert_eq!(run(&create, 0)["key"], "QA-1");
+    assert_eq!(
+        run(&["comment", "QA-1", "--body"], 0)["comment"]["id"],
+        "100"
+    );
+    assert_eq!(run(&create, 10)["error"]["code"], "PARTIAL_FAILURE");
+    server.join().unwrap();
+}

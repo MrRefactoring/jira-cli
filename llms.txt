@@ -68,6 +68,18 @@ Use `--format wiki` for a native Data Center comment.
 If conversion fails, keep the original text.
 Do not remove content to make the request succeed.
 
+## Include local images
+
+Use `--description-file` for a new issue.
+Use `--body-file` for a comment.
+Use `--upload-assets` only if the user authorized the image uploads.
+Check all filenames in the preview.
+Resolve image paths from the document directory.
+For inline text, use the current directory.
+Cloud displays attachment links.
+Data Center uses wiki images.
+If the description changes during upload, inspect the issue before you continue.
+
 ## Attach files
 
 Use one `--attach` argument for each file.

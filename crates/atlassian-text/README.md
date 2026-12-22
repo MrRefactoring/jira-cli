@@ -17,6 +17,6 @@ assert_eq!(literal["content"][0]["content"][0]["text"], "**Ready**");
 Ok::<(), &'static str>(())
 ```
 
-The Markdown parser accepts paragraphs, headings, lists, emphasis, links, block quotes, rules and code. Unsupported structures return an error. For example, an embedded image requires a separate upload. Retain the source text when conversion fails.
+The Markdown parser accepts paragraphs, headings, lists, emphasis, links, block quotes, rules and code. Unsupported structures return an error. The conversion functions reject images by default. To handle images explicitly, call `Markdown::parse`. Use `images()` to obtain the references in document order. The caller must validate paths and upload the files. Pass one URL per reference to `adf()`, or an empty slice to render labels only. Use `wiki()` for inline Jira wiki images. Retain the source text when conversion fails.
 
 The crate does not import existing ADF documents. Pass native documents directly to Jira to retain their nodes and marks.

@@ -21,9 +21,57 @@ pub fn plain_to_adf(text: &str) -> Value {
     document(content)
 }
 
+pub struct Markdown {
+    doc: Value,
+    images: Vec<String>,
+}
+
+impl Markdown {
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut parser =
+            Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES);
+        let mut images = Vec::new();
+        let doc = document(children(&mut parser, &[], 0, &mut images)?);
+        Ok(Self { doc, images })
+    }
+    pub fn images(&self) -> &[String] {
+        &self.images
+    }
+    pub fn adf(&self, links: &[String]) -> Result<Value> {
+        if !links.is_empty() && links.len() != self.images.len() {
+            return Err("Expected one URL per image");
+        }
+        let mut doc = self.doc.clone();
+        let mut urls = links.iter();
+        resolve_images(&mut doc, &mut urls);
+        Ok(doc)
+    }
+    pub fn wiki(&self) -> Result<String> {
+        wiki(&self.doc, "")
+    }
+}
+
+fn resolve_images<'a>(node: &mut Value, urls: &mut impl Iterator<Item = &'a String>) {
+    if node["type"] == "localImage" {
+        let text = node["text"].as_str().unwrap_or_default();
+        *node = if let Some(url) = urls.next() {
+            text_node(text, &[json!({"type":"link","attrs":{"href":url}})])
+        } else {
+            text_node(text, &[])
+        };
+    } else if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut) {
+        for child in children {
+            resolve_images(child, urls);
+        }
+    }
+}
+
 pub fn markdown_to_adf(text: &str) -> Result<Value> {
-    let parser = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES);
-    Ok(document(children(&mut parser.into_iter(), &[], 0)?))
+    let parsed = Markdown::parse(text)?;
+    if !parsed.images.is_empty() {
+        return Err("Markdown images require --upload-assets");
+    }
+    Ok(parsed.doc)
 }
 
 fn text_node(value: &str, marks: &[Value]) -> Value {
@@ -38,7 +86,10 @@ fn wrap_item(content: Vec<Value>) -> Vec<Value> {
     let mut result = vec![];
     let mut inline = Vec::new();
     for node in content {
-        if matches!(node["type"].as_str(), Some("text" | "hardBreak")) {
+        if matches!(
+            node["type"].as_str(),
+            Some("text" | "hardBreak" | "localImage")
+        ) {
             inline.push(node);
         } else {
             if !inline.is_empty() {
@@ -58,6 +109,7 @@ fn children<'a>(
     events: &mut impl Iterator<Item = Event<'a>>,
     marks: &[Value],
     depth: usize,
+    images: &mut Vec<String>,
 ) -> Result<Vec<Value>> {
     if depth > 48 {
         return Err("Markdown nesting exceeds 48 levels");
@@ -101,10 +153,31 @@ fn children<'a>(
                     Tag::List(None) => json!({"type":"bulletList"}),
                     Tag::List(Some(n)) => json!({"type":"orderedList","attrs":{"order":n}}),
                     Tag::Item => json!({"type":"listItem"}),
-                    Tag::Image { .. } => {
-                        return Err(
-                            "Markdown images require asset upload. Attach the file explicitly.",
-                        );
+                    Tag::Image { dest_url, .. } => {
+                        if !marks.is_empty() {
+                            return Err("Use an image outside formatted text and links");
+                        }
+                        let mut alt = String::new();
+                        for event in events.by_ref() {
+                            match event {
+                                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                                Event::End(_) => break,
+                                _ => return Err("Use plain text for the image label"),
+                            }
+                        }
+                        let name = dest_url.rsplit('/').next().unwrap_or_default();
+                        if name.is_empty()
+                            || name.contains(['!', '|', '\\', ':'])
+                            || name.chars().any(char::is_control)
+                        {
+                            return Err("Invalid image filename");
+                        }
+                        if alt.trim().is_empty() {
+                            alt = name.to_string();
+                        }
+                        images.push(dest_url.to_string());
+                        nodes.push(json!({"type":"localImage","text":alt,"filename":name}));
+                        continue;
                     }
                     _ => {
                         let mark = match tag {
@@ -130,11 +203,11 @@ fn children<'a>(
                         if nested.iter().all(|other| other["type"] != mark["type"]) {
                             nested.push(mark);
                         }
-                        nodes.extend(children(events, &nested, depth + 1)?);
+                        nodes.extend(children(events, &nested, depth + 1, images)?);
                         continue;
                     }
                 };
-                let content = children(events, marks, depth + 1)?;
+                let content = children(events, marks, depth + 1, images)?;
                 let content = if block["type"] == "listItem" {
                     wrap_item(content)
                 } else {
@@ -198,6 +271,10 @@ fn wiki(node: &Value, prefix: &str) -> Result<String> {
     match kind {
         "doc" => nested(prefix, "\n\n"),
         "paragraph" => nested(prefix, ""),
+        "localImage" => Ok(format!(
+            "!{}!",
+            node["filename"].as_str().ok_or("Missing filename")?
+        )),
         "heading" => Ok(format!(
             "h{}. {}",
             node["attrs"]["level"],

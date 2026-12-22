@@ -102,7 +102,22 @@ jira issue comment OPS-42 --format plain --body "Keep the * symbols" --dry-run
 
 Use `--description-format` with `issue create` or `--format` with `issue comment`. Choose `markdown`, `plain`, `adf` (Cloud) or `wiki` (Data Center). Supply ADF as a JSON document with version 1. Data Center receives plain text directly. Its configured renderer can still interpret markup.
 
-The converter supports headings, paragraphs, emphasis, links, lists, quotes, rules and code. Unsupported structures such as embedded images, HTML and tables stop the command before submission. No external images are fetched. Use `--input` for native issue JSON. These conversion flags apply to new content only.
+The converter supports headings, paragraphs, emphasis, links, lists, quotes, rules and code. Unsupported structures such as HTML and tables stop the command before submission. No external images are fetched. Use `--input` for native issue JSON. These conversion flags apply to new content only.
+
+### Upload Markdown images
+
+Use `--description-file` for a new issue or `--body-file` for a comment. A document can contain Markdown such as `![Response time](images/chart.png)`. Add `--upload-assets` explicitly to include the image.
+
+```sh
+jira issue create --project OPS --type Task --summary "Latency" --description-file report.md --upload-assets --dry-run
+jira issue comment OPS-42 --body-file report.md --upload-assets --dry-run
+```
+
+Review the filenames and sizes before replacing `--dry-run` with `--yes`. The CLI resolves relative paths inside the document directory. Inline Markdown uses the current directory. External URLs, absolute paths, parent traversal and symbolic links in image paths stop the command. Repeated references share one upload. Give different files distinct filenames.
+
+Cloud uses the alternative text as a link to the attachment. An empty label uses the filename. The preview uses `attachment:filename` until Jira assigns an ID. For new issues, the CLI saves the text, uploads the files, then checks the description before adding links. The preview shows the final description under `afterUpload`. A detected concurrent edit stops the update. The read and update are separate requests. For comments, the CLI uploads files before it submits the text.
+
+Data Center uses the inline wiki form `!chart.png!`. Check that the field uses the wiki renderer. After a partial failure, inspect the issue and attachments before retrying.
 
 ## Attach files
 
