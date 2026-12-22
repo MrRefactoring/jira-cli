@@ -19,23 +19,30 @@ impl Failure {
     pub fn config(msg: impl Into<String>) -> Self {
         Self(12, "CONFIGURATION", msg.into())
     }
+    pub fn http(status: u16) -> Self {
+        let (code, name) = match status {
+            401 => (3, "AUTHENTICATION"),
+            403 => (4, "FORBIDDEN"),
+            404 => (5, "NOT_FOUND"),
+            409 => (6, "CONFLICT"),
+            429 => (8, "RATE_LIMIT"),
+            500..=599 => (15, "SERVER"),
+            _ => (7, "VALIDATION"),
+        };
+        Self(code, name, format!("Jira request failed ({name})"))
+    }
     pub fn classify(e: &(dyn std::error::Error + 'static)) -> Self {
         if let Some(err) = e.downcast_ref::<Self>() {
             return Self(err.0, err.1, err.2.clone());
         }
         if let Some(err) = e.downcast_ref::<jira::Error>() {
-            let (code, name) = match err.status() {
-                Some(401) => (3, "AUTHENTICATION"),
-                Some(403) => (4, "FORBIDDEN"),
-                Some(404) => (5, "NOT_FOUND"),
-                Some(409) => (6, "CONFLICT"),
-                Some(429) => (8, "RATE_LIMIT"),
-                Some(500..) => (15, "SERVER"),
-                _ if err.is_network() => (9, "NETWORK"),
-                _ if err.is_config() => (12, "CONFIGURATION"),
-                _ => (7, "VALIDATION"),
-            };
-            return Self(code, name, format!("Jira request failed ({name})"));
+            if err.is_network() {
+                return Self(9, "NETWORK", "Jira request failed (NETWORK)".into());
+            }
+            if err.is_config() {
+                return Self::config("Jira request failed (CONFIGURATION)");
+            }
+            return Self::http(err.status().unwrap_or_default());
         }
         Self(2, "INVALID_ARGUMENTS", e.to_string())
     }
@@ -157,7 +164,7 @@ impl Profile {
         }
         Ok(())
     }
-    pub fn client(&self, surface: &str) -> Result<Client> {
+    fn endpoint(&self, surface: &str) -> Result<(String, Option<Auth>)> {
         self.validate()?;
         let dc = matches!(
             surface,
@@ -216,12 +223,33 @@ impl Profile {
                 }
             }
         };
+        Ok((host, auth))
+    }
+    pub fn client(&self, surface: &str) -> Result<Client> {
+        let (host, auth) = self.endpoint(surface)?;
         Self::transport(&host, auth)
     }
+    pub fn http_request(
+        &self,
+        method: jira::reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<jira::reqwest::RequestBuilder> {
+        let (host, auth) = self.endpoint(&self.deployment)?;
+        let mut url = relative_url(&host, path)?;
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let req = transport_http()?.request(method, url);
+        Ok(match auth {
+            None => req,
+            Some(Auth::Basic { username, password }) => req.basic_auth(username, Some(password)),
+            Some(Auth::Bearer { token }) => req.bearer_auth(token),
+            _ => return Err(Failure::config("Unsupported authentication method").into()),
+        })
+    }
     pub fn transport(host: &str, auth: Option<Auth>) -> Result<Client> {
-        let http = jira::reqwest::Client::builder()
-            .redirect(jira::reqwest::redirect::Policy::none())
-            .build()?;
+        let http = transport_http()?;
         let mut c = Client::builder()
             .host(host)
             .http_client(http)
@@ -231,6 +259,30 @@ impl Profile {
         }
         Ok(c.build()?)
     }
+}
+
+fn transport_http() -> Result<jira::reqwest::Client> {
+    Ok(jira::reqwest::Client::builder()
+        .redirect(jira::reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?)
+}
+
+pub fn relative_url(host: &str, path: &str) -> Result<url::Url> {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains(['#', '\\'])
+        || path.chars().any(char::is_control)
+    {
+        return Err("Expected a relative Jira API path beginning with /".into());
+    }
+    let base = url::Url::parse(host)?;
+    let prefix = base.path().trim_end_matches('/');
+    let target = url::Url::parse(&format!("{}{path}", host.trim_end_matches('/')))?;
+    if target.origin() != base.origin() || !target.path().starts_with(&format!("{prefix}/")) {
+        return Err("Path is outside the configured Jira site".into());
+    }
+    Ok(target)
 }
 
 pub fn guard(read_only: bool, method: &str, yes: bool, dry_run: bool) -> Result<()> {

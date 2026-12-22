@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 shlex = "2"
+tempfile = "3"
 jaq-core = "3"
 jaq-json = {version = "2",features = ["serde"]}
 jaq-std = "3"

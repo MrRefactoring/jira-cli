@@ -150,6 +150,9 @@ pub async fn send(
     emit(&c.send_raw(req).await?, compact)
 }
 pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|s| s.starts_with('/')) {
+        return crate::manual::run(cli, args).await;
+    }
     let path = args
         .iter()
         .take(3)

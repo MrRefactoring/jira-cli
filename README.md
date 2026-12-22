@@ -44,11 +44,79 @@ These results compare the list commands in [ankitpokhrel v1.7.0](https://github.
 | JSON | Yes | Yes | Yes |
 | CSV | Yes | — | Yes |
 | NDJSON | — | — | Yes |
-| Built-in jq filters | — | — | Planned |
+| Built-in jq filters | — | — | Yes |
+
+## Project settings and aliases
+
+The CLI reads `.jira.toml` from the nearest Git root through the working directory. Closer settings override inherited values. Outside Git, it reads only the working directory. Pass `--config PATH` before a command to use one project file. Use `--no-config` with environment credentials to run issue commands without saved settings.
+
+```toml
+project = "DEMO"
+
+[issue]
+default_type = "Task"
+fields = ["@default"]
+
+[fields.aliases]
+points = "customfield_10016"
+
+[fields.presets]
+sprint = ["key", "summary", "points", "status"]
+
+[aliases]
+bugs = "issue list --type Bug --limit 50"
+show = "issue view $1"
+mine = "bugs --assignee @me $@"
+```
+
+Project files can select an existing profile. They cannot set a host, credentials or a read-only policy. An alias expands into CLI arguments. It cannot run a shell, replace a built-in command or supply `--yes`. Pass confirmation yourself. Use `jira alias set mine 'issue list --assignee @me'` to save a global alias. Inspect aliases with `jira alias list` or `jira alias view mine`. Use `jira alias remove mine` to delete a global alias.
+
+```sh
+jira bugs --limit 10 --fields @sprint
+jira show DEMO-1 --fields @detailed --exclude-fields description
+jira issue list --fields @minimal --add-fields priority
+```
+
+## Filter and format issues
+
+`--jq` runs once on the selected collection. `--jq-each` runs on each issue as pages arrive. Both receive Jira issue objects before field normalization. Filters cannot read the process environment or load files. Select only the fields your filter needs.
+
+```sh
+jira issue list --project DEMO --all --jq 'group_by(.fields.status.name) | map(length)'
+jira issue list --project DEMO --all --jq-each '.key' -r
+jira issue list --jq-each '{key, summary: .fields.summary}' --columns key,summary --csv
+jira issue list --yaml --with-meta
+```
+
+For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
+
+## API pagination
+
+By default, generated commands return one Jira response. For the 215 operations with pagination metadata, use `--all`, `--limit`, `--offset` or `--paginate OFFSET:LIMIT` to collect items. Use `--pages` to preserve whole response envelopes. With `--pages`, limits stop at page boundaries. The native `limit` and `offset` parameters on these operations use `--api-limit` and `--api-offset`. Use `--page-size` if the endpoint supports it.
+
+```sh
+jira api cloud audit-records list --api-limit 20 --api-offset 10
+jira api cloud audit-records list --limit 100 --page-size 20 --ndjson
+jira api cloud audit-records list --all --pages
+```
+
+Jira Service Management Data Center participant changes send one confirmed write. Subsequent pages use GET.
+
+## Manual requests
+
+Use a relative path on the configured site. GET is the default. Choose a method explicitly for a JSON body. Pass strings with `-f`, typed JSON values with `-F` and query parameters with `-q`. An input document supplies the initial body. Field arguments override individual keys. Escape a literal dot with a backslash. Use `[]` to append array items.
+
+```sh
+jira api /rest/api/3/myself --jq '.displayName' -r
+jira api /rest/api/3/issue -X POST -f fields.project.key=DEMO -f fields.issuetype.name=Task -f fields.summary=Demo -f 'fields.labels[]=api' --dry-run
+jira api /rest/api/3/attachment/content/10001 --output-file report.pdf
+```
+
+The client does not follow redirects or accept authorization overrides. Binary output requires a file or a pipe. Downloads use a temporary file in the destination directory. Pass `--overwrite` to replace an existing file.
 
 ## Development
 
-Run `cargo test --locked --workspace`. To regenerate, use [apis-code-gen](https://github.com/MrRefactoring/apis-code-gen/commit/6e098e662f46367b2b2f09a63b7f354f3b216126) in a sibling checkout. Run `pnpm install --frozen-lockfile` and `pnpm start:jira:cli` there. Review changes in `crates/api/src/generated` against the SDK manifest.
+Run `cargo test --locked --workspace`. To regenerate, use [apis-code-gen](https://github.com/MrRefactoring/apis-code-gen/commit/2c330cd5c7bf5f5c2a49a9f01e848002ea919618) in a sibling checkout. Run `pnpm install --frozen-lockfile` and `pnpm start:jira:cli` there. Review changes in `crates/api/src/generated` against the SDK manifest.
 
 ## Profiles and field metadata
 

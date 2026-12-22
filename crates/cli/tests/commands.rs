@@ -429,3 +429,52 @@ fn native_paging_arguments_are_distinct_from_cli_bounds() {
     );
     assert_eq!(result["query"]["limit"], "3");
 }
+
+#[test]
+fn manual_requests_validate_destination_fields_and_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("issue.json");
+    std::fs::write(&file, r#"{"fields":{"summary":"old","labels":["a"]}}"#).unwrap();
+    let value = exec(
+        cli()
+            .args(["api", "/rest/api/3/issue", "-X", "POST", "--input"])
+            .arg(file)
+            .args([
+                "-f",
+                "fields.summary=demo",
+                "-f",
+                "fields.labels[]=b",
+                "-F",
+                "fields.points=5",
+                "-q",
+                "notify=false",
+                "--dry-run",
+            ]),
+        0,
+    );
+    assert_eq!(
+        value["body"],
+        json!({"fields":{"summary":"demo","labels":["a","b"],"points":5}})
+    );
+    assert_eq!(value["query"], json!([["notify", "false"]]));
+    for args in [
+        vec!["//example.invalid/x"],
+        vec!["/test", "-H", "Authorization: abc"],
+        vec!["/test", "--input", "missing"],
+        vec!["/test", "-X", "PUT", "-f", "a=1", "-f", "a.b=2"],
+    ] {
+        assert_eq!(
+            exec(cli().arg("api").args(args).arg("--dry-run"), 2)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+    }
+    assert_eq!(
+        exec(
+            cli()
+                .env("JIRA_HOST", "https://example.invalid")
+                .args(["api", "/test", "-X", "DELETE"]),
+            13
+        )["error"]["code"],
+        "CONFIRMATION_REQUIRED"
+    );
+}
