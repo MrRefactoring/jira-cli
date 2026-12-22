@@ -1,8 +1,11 @@
-use crate::pagination;
 use crate::{
     Cli, Result, emit,
     generated::{self, Args, Field, Operation},
     schema,
+};
+use crate::{
+    output::{Output, Pipeline},
+    pagination,
 };
 use clap::{Arg, ArgAction, Args as ClapArgs, Command, FromArgMatches};
 use jira::core::{Body, QueryValue, RequestConfig};
@@ -39,6 +42,8 @@ pub fn operation(op: &Operation) -> Command {
     .arg(Arg::new("raw").long("raw").action(ArgAction::SetTrue));
     if op.streaming {
         cmd = pagination::Options::augment_args(cmd);
+    } else if op.sender != "send_bytes" {
+        cmd = Output::augment_args(cmd);
     }
     let mut i = 0;
     for field in &op.fields {
@@ -224,15 +229,36 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
     };
     let mut req = generated::request(&c, &op.command, values)?;
     if let Some(plan) = &op.pagination {
-        let options = pagination::Options::from_arg_matches(&m)?;
+        let mut options = pagination::Options::from_arg_matches(&m)?;
+        options.output.api_defaults(m.get_flag("json"));
         pagination::prepare(&mut req, plan, &options)?;
         if options.window.enabled() || options.pages {
             if m.get_flag("raw") {
                 return Err("Use --pages to preserve page envelopes".into());
             }
             if let Some(profile) = &profile {
-                return options.run(cli, &c, req, &op, profile).await;
+                return options
+                    .run(cli, &c, req, &op, profile, m.get_flag("compact"))
+                    .await;
             }
+        }
+    }
+    if let Some(profile) = &profile
+        && op.sender != "send_bytes"
+    {
+        let mut output = Output::from_arg_matches(&m)?;
+        if !m.get_flag("raw") {
+            output.api_defaults(m.get_flag("json"));
+            let pipeline =
+                Pipeline::new(cli, &output, &[], op.streaming && m.get_flag("no_headers"))?;
+            return pipeline.single(
+                c.send_raw(&req).await?,
+                cli.compact || m.get_flag("compact"),
+                profile,
+            );
+        }
+        if output.filtered() {
+            return Err("Use --jq without --raw".into());
         }
     }
     send(

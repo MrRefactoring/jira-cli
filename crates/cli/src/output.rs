@@ -19,6 +19,8 @@ pub enum Format {
 #[derive(Args, Default)]
 #[group(skip)]
 pub struct Output {
+    #[arg(skip)]
+    api_json: Option<bool>,
     #[arg(long, conflicts_with = "jq_each")]
     jq: Option<String>,
     #[arg(long)]
@@ -55,9 +57,12 @@ impl Output {
     pub fn filtered(&self) -> bool {
         self.jq.is_some() || self.jq_each.is_some()
     }
+    pub fn api_defaults(&mut self, json: bool) {
+        self.api_json = Some(json);
+    }
     fn format(&self, cli: &Cli) -> Result<Format> {
         let mut formats = [
-            (cli.json, Format::Json),
+            (cli.json || self.api_json == Some(true), Format::Json),
             (self.yaml, Format::Yaml),
             (self.csv, Format::Csv),
             (self.tsv, Format::Tsv),
@@ -79,7 +84,11 @@ impl Output {
         let format = explicit.unwrap_or_else(|| {
             if self.jq_each.is_some() {
                 Format::Ndjson
-            } else if self.filtered() || cli.compact || !std::io::stdout().is_terminal() {
+            } else if self.api_json.is_some()
+                || self.filtered()
+                || cli.compact
+                || !std::io::stdout().is_terminal()
+            {
                 Format::Json
             } else {
                 Format::Table
@@ -132,11 +141,33 @@ impl<'a> Pipeline<'a> {
             self.rows.push(row)
         }
     }
-    pub fn finish(mut self, compact: bool, p: &jira_rs_cli_core::Profile) -> Result<()> {
+    pub fn finish(self, compact: bool, p: &jira_rs_cli_core::Profile) -> Result<()> {
+        self.complete(compact, p, false)
+    }
+    pub fn single(
+        mut self,
+        value: Value,
+        compact: bool,
+        p: &jira_rs_cli_core::Profile,
+    ) -> Result<()> {
+        self.push(value)?;
+        self.complete(compact, p, true)
+    }
+    fn complete(
+        mut self,
+        compact: bool,
+        p: &jira_rs_cli_core::Profile,
+        single: bool,
+    ) -> Result<()> {
         if self.output.jq.is_some()
             && let Some(filter) = self.filter
         {
-            filter.apply(Value::Array(self.input), |item| {
+            let input = if single {
+                self.input.remove(0)
+            } else {
+                Value::Array(self.input)
+            };
+            filter.apply(input, |item| {
                 if !matches!(self.rows.format, Format::Json | Format::Yaml)
                     && let Value::Array(items) = item
                 {
@@ -153,7 +184,7 @@ impl<'a> Pipeline<'a> {
         if let Some(name) = &p.profile {
             meta["profile"] = json!(name);
         }
-        self.rows.finish(compact, self.output, &meta)?;
+        self.rows.finish(compact, self.output, &meta, single)?;
         if let Some(path) = &self.output.meta_file {
             let file = std::fs::File::create_new(path)?;
             serde_json::to_writer_pretty(file, &meta)?;
@@ -183,7 +214,7 @@ impl Rows {
                 columns.push(name.to_owned())
             }
         }
-        if !output.columns.is_empty() || output.filtered() {
+        if fields.is_empty() || !output.columns.is_empty() || output.filtered() {
             columns = output.columns.clone();
         }
         let writer = matches!(format, Format::Csv | Format::Tsv | Format::Plain).then(|| {
@@ -287,12 +318,12 @@ impl Rows {
         }
         Ok(())
     }
-    fn finish(mut self, compact: bool, output: &Output, meta: &Value) -> Result<()> {
+    fn finish(mut self, compact: bool, output: &Output, meta: &Value, single: bool) -> Result<()> {
         if self.quiet || self.raw {
             return Ok(());
         }
         if matches!(self.format, Format::Json | Format::Yaml) {
-            let mut data = if output.jq.is_some() && self.buffer.len() == 1 {
+            let mut data = if (single || output.jq.is_some()) && self.buffer.len() == 1 {
                 self.buffer.remove(0)
             } else {
                 Value::Array(self.buffer)

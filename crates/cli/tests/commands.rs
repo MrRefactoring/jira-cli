@@ -290,7 +290,7 @@ fn filters_stream_or_aggregate_before_formatting() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for _ in 0..4 {
+        for _ in 0..7 {
             let (mut socket, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(&socket);
             loop {
@@ -329,6 +329,24 @@ fn filters_stream_or_aggregate_before_formatting() {
     let yaml: Value = serde_saphyr::from_str(&run(&["--yaml", "--with-meta"])).unwrap();
     assert_eq!(yaml["meta"]["count"], 2);
     assert_eq!(yaml["data"][0]["key"], "T-1");
+    let api = |args: &[&str]| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .args(["api", "cloud"])
+                .args(args),
+            0,
+        )
+    };
+    assert_eq!(
+        api(&["issue-search", "search-issues", "--jq", ".issues | length"]),
+        2
+    );
+    assert_eq!(
+        api(&["issues", "get", "T-1", "--jq", ".issues[0].key"]),
+        "T-1"
+    );
+    assert_eq!(api(&["issue-search", "search-issues"])["isLast"], true);
     server.join().unwrap();
 }
 

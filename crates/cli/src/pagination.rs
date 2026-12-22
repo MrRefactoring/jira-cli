@@ -154,6 +154,7 @@ impl Options {
         mut req: RequestConfig,
         op: &crate::generated::Operation,
         profile: &jira_rs_cli_core::Profile,
+        compact: bool,
     ) -> Result<()> {
         let plan = op
             .pagination
@@ -268,6 +269,6 @@ impl Options {
             }
             set(&mut req, key, plan.in_body, v)?;
         }
-        rows.finish(cli.compact, profile)
+        rows.finish(cli.compact || compact, profile)
     }
 }
