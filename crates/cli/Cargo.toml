@@ -1,0 +1,28 @@
+[package]
+name = "jira-rs-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Jira CLI for Jira Cloud and Data Center"
+
+[lints]
+workspace = true
+
+[dependencies]
+jira.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jira-rs-cli-core.workspace = true
+jira-rs-cli-api.workspace = true
+tokio.workspace = true
+clap = { version = "4.6", features = ["derive","string"] }
+
+[[bin]]
+name = "jira"
+path = "src/main.rs"
+
+[[bin]]
+name = "jrs"
+path = "src/jrs.rs"

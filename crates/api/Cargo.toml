@@ -1,0 +1,16 @@
+[package]
+name = "jira-rs-cli-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Jira CLI api for Jira Cloud and Data Center"
+
+[lints]
+workspace = true
+
+[dependencies]
+jira.workspace = true
+serde.workspace = true
+serde_json.workspace = true
