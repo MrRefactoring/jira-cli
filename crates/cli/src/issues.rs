@@ -33,6 +33,29 @@ pub enum Action {
     Create(Change),
     #[command(about = "Move a Cloud issue or plan a move by JQL")]
     Move(movement::Move),
+    #[command(about = "List available workflow transitions")]
+    Transitions(crate::git::Target),
+    #[command(about = "Apply a workflow transition by ID")]
+    Transition {
+        #[command(flatten)]
+        target: crate::git::Target,
+        #[arg(long)]
+        id: std::num::NonZeroU64,
+    },
+    #[command(about = "Assign an issue by Cloud account ID or Data Center username")]
+    Assign {
+        #[command(flatten)]
+        target: crate::git::Target,
+        #[arg(long, value_name = "ACCOUNT_ID_OR_USERNAME")]
+        user: String,
+    },
+    #[command(about = "Delete an issue and optionally its subtasks")]
+    Delete {
+        #[command(flatten)]
+        target: crate::git::Target,
+        #[arg(long)]
+        delete_subtasks: bool,
+    },
     #[command(about = "Switch to an existing local branch for this issue")]
     Checkout(crate::git::Switch),
     #[command(about = "Create a local feature branch from the issue key and summary")]
@@ -184,6 +207,28 @@ fn normalize(mut v: Value, flat: bool, cli: &Cli) -> Value {
     result
 }
 
+pub fn transition(
+    client: &jira::Client,
+    p: &Profile,
+    key: &str,
+    id: std::num::NonZeroU64,
+) -> Result<jira::core::RequestConfig> {
+    generated::request(
+        client,
+        &format!("{} issues do-transition", p.deployment),
+        generated::Args(
+            [
+                ("issue-id-or-key".into(), json!(key)),
+                (
+                    "issue-update-details".into(),
+                    json!({"transition":{"id":id.to_string()}}),
+                ),
+            ]
+            .into(),
+        ),
+    )
+}
+
 impl Action {
     pub fn local(&self, cli: &Cli) -> bool {
         match self {
@@ -244,6 +289,63 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .await
         }
         Action::Move(args) => args.run(cli, &p).await,
+        Action::Transitions(target)
+        | Action::Transition { target, .. }
+        | Action::Assign { target, .. }
+        | Action::Delete { target, .. } => {
+            let read = matches!(action, Action::Transitions(_));
+            let key = target.resolve(cli, !read)?;
+            if key.is_empty() || matches!(key.as_str(), "." | "..") {
+                return Err("Expected an issue key or ID".into());
+            }
+            let operation = match action {
+                Action::Transitions(_) => "get-transitions",
+                Action::Transition { .. } => "do-transition",
+                Action::Assign { .. } => "assign-issue",
+                Action::Delete { .. } => "delete",
+                _ => unreachable!(),
+            };
+            let name = format!("{} issues {operation}", p.deployment);
+            guard(
+                p.read_only,
+                &generated::find(&name)?.method,
+                cli.yes,
+                cli.dry_run,
+            )?;
+            let c = client()?;
+            let req = if let Action::Transition { id, .. } = action {
+                transition(&c, &p, &key, *id)?
+            } else {
+                let mut args = generated::Args::default();
+                args.0.insert("issue-id-or-key".into(), json!(key));
+                match action {
+                    Action::Assign { user, .. } => {
+                        if user.trim().is_empty() {
+                            return Err("Specify a user ID or username".into());
+                        }
+                        let value = if user == "@me" {
+                            crate::auth::user_id(cli, &p).await?
+                        } else {
+                            user.clone()
+                        };
+                        if dc {
+                            args.0.insert("user".into(), json!({"name":value}));
+                        } else {
+                            args.0.insert("account-id".into(), json!(value));
+                        }
+                    }
+                    Action::Delete {
+                        delete_subtasks: true,
+                        ..
+                    } => {
+                        args.0.insert("delete-subtasks".into(), json!(true));
+                    }
+                    _ => {}
+                }
+                generated::request(&c, &name, args)?
+            };
+            api::send(&c, &req, cli.dry_run, false, cli.compact).await
+        }
         Action::List(args) => {
             let jql = args.query(p.default_project.as_ref(), cli.project.issue.jql.as_ref())?;
             if args.print_jql {

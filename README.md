@@ -113,6 +113,17 @@ jira issue checkout OPS-42 --branch feature/OPS-42-login-form
 
 `checkout` only switches to existing local branches. Both commands skip Git hooks and never push. To change the workflow status after a successful switch, supply both `--transition ID` and `--yes`. If the transition fails, the new branch remains checked out. Check the issue status before retrying.
 
+## Workflow, assignment and deletion
+
+```sh
+jira issue transitions OPS-42
+jira issue transition OPS-42 --id 31 --dry-run
+jira issue assign OPS-42 --user @me --dry-run
+jira issue delete OPS-42 --dry-run
+```
+
+Choose the transition ID from the workflow for this issue. For assignment, pass a Cloud account ID or a Data Center username. The value `@me` requires an online identity lookup even during preview. Deleting subtasks requires `--delete-subtasks`. Review the request and replace `--dry-run` with `--yes` to submit a change.
+
 ## Edit and move issues
 
 Use `--field` for a named value and `--field-json` for an exact JSON value. Pass a field ID when the name is ambiguous. Use `--add` and `--remove` for native Jira operations. Only use `--read-modify-write` if the field requires replacing a collection. Concurrent changes to the collection can be lost.

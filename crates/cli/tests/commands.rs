@@ -875,3 +875,36 @@ fn move_plan_resumes_tracking_without_repeating_search_or_submission() {
     assert_eq!(run(&["plan", "--clear", id, "--yes"], 0)["removed"], 1);
     server.join().unwrap();
 }
+
+#[test]
+fn issue_actions_select_native_routes_and_require_confirmation() {
+    for (deployment, version, user) in [("cloud", 3, "accountId"), ("dc", 2, "name")] {
+        let run = |cmd: &str, code| {
+            exec(
+                cli()
+                    .env("JIRA_HOST", "https://example.invalid")
+                    .env("JIRA_TYPE", deployment)
+                    .arg("issue")
+                    .args(cmd.split_whitespace()),
+                code,
+            )
+        };
+        let path = format!("/rest/api/{version}/issue/OPS-42/transitions");
+        let transitions = run("transitions OPS-42 --dry-run", 0);
+        assert_eq!(transitions["path"], path);
+        assert_eq!(transitions["method"], "GET");
+        let change = run("transition OPS-42 --id 31 --dry-run", 0);
+        assert_eq!(change["path"], path);
+        assert_eq!(change["body"]["transition"]["id"], "31");
+        let assign = run("assign OPS-42 --user tester --dry-run", 0);
+        assert_eq!(assign["body"][user], "tester");
+        assert_eq!(run("delete OPS-42 --dry-run", 0)["query"], json!({}));
+        for cmd in [
+            "delete OPS-42",
+            "transition OPS-42 --id 31",
+            "assign OPS-42 --user tester",
+        ] {
+            run(cmd, 13);
+        }
+    }
+}

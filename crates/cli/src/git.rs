@@ -144,7 +144,7 @@ impl Switch {
         create: bool,
         profile: Option<&crate::Profile>,
     ) -> Result<()> {
-        use crate::{Failure, api, emit, generated};
+        use crate::{Failure, api, emit};
         use serde_json::json;
         if branch.starts_with('-') || !keys(&branch).contains(&self.key) {
             return Err("The branch must contain the selected Jira key".into());
@@ -172,20 +172,7 @@ impl Switch {
             } else {
                 p.client(&p.deployment)?
             };
-            let req = generated::request(
-                &client,
-                &format!("{} issues do-transition", p.deployment),
-                generated::Args(
-                    [
-                        ("issue-id-or-key".into(), json!(self.key)),
-                        (
-                            "issue-update-details".into(),
-                            json!({"transition":{"id":id.to_string()}}),
-                        ),
-                    ]
-                    .into(),
-                ),
-            )?;
+            let req = crate::issues::transition(&client, p, &self.key, id)?;
             result["transition"] = if cli.dry_run {
                 api::preview(&req)
             } else {

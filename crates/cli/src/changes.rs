@@ -96,21 +96,12 @@ impl Updates {
                         && (kind == Some("user")
                             || matches!(id.as_str(), "assignee" | "reporter")) =>
                     {
-                        if cli.offline {
-                            return Err("Resolving @me requires a connection".into());
-                        }
-                        let dc = p.deployment == "dc";
-                        let user = p
-                            .client(&p.deployment)?
-                            .get(if dc {
-                                "/rest/api/2/myself"
-                            } else {
-                                "/rest/api/3/myself"
-                            })
-                            .send_raw()
-                            .await?;
-                        let attr = if dc { "name" } else { "accountId" };
-                        json!({(attr):user[attr].as_str().ok_or("Missing user identity")?})
+                        let attr = if p.deployment == "dc" {
+                            "name"
+                        } else {
+                            "accountId"
+                        };
+                        json!({(attr):crate::auth::user_id(cli,p).await?})
                     }
                     _ => convert(&id, text, kind)?,
                 };

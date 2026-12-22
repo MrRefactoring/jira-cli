@@ -22,6 +22,27 @@ pub fn list() -> Result<Value> {
     let cfg = Config::load()?;
     Ok(json!({"active":cfg.active_profile,"profiles":cfg.profiles.keys().collect::<Vec<_>>()}))
 }
+pub async fn user_id(cli: &Cli, p: &crate::Profile) -> Result<String> {
+    if cli.offline {
+        return Err("Resolving @me requires a connection".into());
+    }
+    let dc = p.deployment == "dc";
+    let me = p
+        .client(&p.deployment)?
+        .get(if dc {
+            "/rest/api/2/myself"
+        } else {
+            "/rest/api/3/myself"
+        })
+        .send_raw()
+        .await?;
+    Ok(me[if dc { "name" } else { "accountId" }]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Missing user identity")?
+        .to_owned())
+}
+
 async fn identity(client: &jira::Client, deployment: &str) -> Result<Value> {
     let name = format!("{deployment} myself get-current-user");
     let me = client

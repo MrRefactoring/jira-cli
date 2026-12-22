@@ -9,7 +9,9 @@ Milestones are acceptance gates. Version numbers follow tested functionality.
 5. Deliver issue search and editing, JQL, custom fields, text conversion, attachments and interactive flows.
 6. Verify OS credential storage, Data Center and Cloud scenarios, package installation and documentation. Require maintainer approval before publishing.
 
-Later milestones cover bulk recovery, Git workflows, product-specific commands, migration helpers, optional TUI and a stable 1.0 contract.
+## Implementation progress
+
+The 0.1.0 branch includes Git issue context, local branch creation and checkout, optional transitions and resumable JQL move plans for Cloud. Expand bulk recovery to other mutations and verify the supported workflows against real test sites. Text conversion, attachments, interactive flows, migration helpers, optional TUI and distribution checks remain open. Stabilize the 1.0 contract after these checks.
 
 ## Performance targets
 
