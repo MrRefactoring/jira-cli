@@ -12,6 +12,10 @@ workspace = true
 
 [dependencies]
 shlex = "2"
+jaq-core = "3"
+jaq-json = {version = "2",features = ["serde"]}
+jaq-std = "3"
+serde_yaml_ng = "0.10"
 jira.workspace = true
 serde.workspace = true
 serde_json.workspace = true

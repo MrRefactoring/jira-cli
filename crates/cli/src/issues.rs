@@ -281,8 +281,12 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             };
             let mut skipped = if dc { 0 } else { offset };
             let mut count = 0;
-            let mut rows =
-                crate::output::Rows::new(cli, &args.output, &selected.columns, args.no_headers)?;
+            let mut rows = crate::output::Pipeline::new(
+                cli,
+                &args.output,
+                &selected.columns,
+                args.no_headers,
+            )?;
             while count < limit {
                 let Some(row) = stream.try_next().await? else {
                     break;
@@ -291,10 +295,15 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     skipped -= 1;
                     continue;
                 }
-                rows.push(normalize(row?, args.flat, cli))?;
+                let row = row?;
+                rows.push(if args.output.filtered() {
+                    row
+                } else {
+                    normalize(row, args.flat, cli)
+                })?;
                 count += 1;
             }
-            rows.finish(cli.compact)
+            rows.finish(cli.compact, &p)
         }
         Action::View {
             key,

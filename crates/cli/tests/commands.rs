@@ -284,3 +284,50 @@ sprint=["summary","points"]
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn filters_stream_or_aggregate_before_formatting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            loop {
+                let mut s = String::new();
+                if reader.read_line(&mut s).unwrap() == 0 || s == "\r\n" {
+                    break;
+                }
+            }
+            let payload = r#"{"issues":[{"key":"T-1","fields":{"summary":"demo"}},{"key":"T-2","fields":{"summary":"next"}}],"isLast":true}"#;
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+        }
+    });
+    let run = |args: &[&str]| {
+        let r = Command::new(env!("CARGO_BIN_EXE_jira"))
+            .env_clear()
+            .env("JIRA_HOST", &host)
+            .args(["--no-config", "issue", "list"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    assert_eq!(run(&["--jq-each", ".key", "-r"]), "T-1\nT-2\n");
+    assert_eq!(run(&["--jq", "length"]), "2\n");
+    assert_eq!(
+        run(&[
+            "--jq-each",
+            "{key, summary: .fields.summary}",
+            "--csv",
+            "--columns",
+            "summary,key"
+        ]),
+        "summary,key\ndemo,T-1\nnext,T-2\n"
+    );
+    let yaml: Value = serde_yaml_ng::from_str(&run(&["--yaml", "--with-meta"])).unwrap();
+    assert_eq!(yaml["meta"]["count"], 2);
+    assert_eq!(yaml["data"][0]["key"], "T-1");
+    server.join().unwrap();
+}

@@ -3,6 +3,7 @@ mod api;
 mod auth;
 mod completion;
 mod fields;
+mod filter;
 mod issues;
 mod output;
 use clap::{Parser, Subcommand};
