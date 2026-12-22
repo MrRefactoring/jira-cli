@@ -90,6 +90,20 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Attach files
+
+Use one `--attach` per file. Use `--attach -` for standard input. The CLI sends all files in one multipart request.
+
+```sh
+jira issue attach OPS-42 --attach report.pdf --attach chart.png --dry-run
+jira issue create --project OPS --type Task --summary "Review report" --attach report.pdf --dry-run
+printf 'test log' | jira issue attach OPS-42 --attach - --stdin-name test.log --yes
+```
+
+The preview shows filenames and local sizes. It leaves standard input unread. Before a live change, the CLI checks Jira's attachment settings and the per-file limit. It streams regular files and uses a temporary file to measure standard input. Use a separate source for `--input` when standard input supplies an attachment.
+
+For `issue create` or `issue edit`, Jira saves the issue before it accepts the upload. If the upload fails, exit code 10 and the issue key identify the partial change. Inspect the issue first. Use `issue attach` for missing files only.
+
 ## Git context
 
 On `feature/OPS-42-login`, `jira issue view` reads OPS-42. An explicit key always takes precedence. Use uppercase project keys in the branch name. When the branch contains multiple keys, select one in the terminal. In CI, JSON output or `--no-input` mode, pass the desired key explicitly.

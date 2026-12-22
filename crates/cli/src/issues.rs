@@ -8,6 +8,7 @@ use std::io::Write;
 use std::num::NonZeroU32;
 
 mod movement;
+mod uploads;
 #[derive(Subcommand)]
 pub enum Action {
     #[command(visible_aliases=["v","get"],about="Show an issue by key or ID")]
@@ -30,9 +31,16 @@ pub enum Action {
         visible_alias = "new",
         about = "Create an issue with fields or a JSON document"
     )]
-    Create(Change),
+    Create(Box<Change>),
     #[command(about = "Move a Cloud issue or plan a move by JQL")]
     Move(movement::Move),
+    #[command(about = "Upload one or more files in a single request")]
+    Attach {
+        #[command(flatten)]
+        target: crate::git::Target,
+        #[command(flatten)]
+        files: uploads::Files,
+    },
     #[command(about = "List available workflow transitions")]
     Transitions(crate::git::Target),
     #[command(about = "Apply a workflow transition by ID")]
@@ -65,12 +73,14 @@ pub enum Action {
         #[command(flatten)]
         target: crate::git::Target,
         #[command(flatten)]
-        change: Change,
+        change: Box<Change>,
     },
 }
 
 #[derive(Args)]
 pub struct Change {
+    #[command(flatten)]
+    files: uploads::Files,
     #[arg(long)]
     summary: Option<String>,
     #[arg(long)]
@@ -289,6 +299,19 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .await
         }
         Action::Move(args) => args.run(cli, &p).await,
+        Action::Attach { target, files } => {
+            let key = target.resolve(cli, true)?;
+            if key.is_empty() || matches!(key.as_str(), "." | "..") {
+                return Err("Expected an issue key or ID".into());
+            }
+            guard(p.read_only, "POST", cli.yes, cli.dry_run)?;
+            files.validate(None)?;
+            let upload = files.prepare(cli, &p).await?;
+            if cli.dry_run {
+                return emit(&json!({"key":key,"upload":upload.preview()}), cli.compact);
+            }
+            emit(&upload.send(&p, &key).await?, cli.compact)
+        }
         Action::Transitions(target)
         | Action::Transition { target, .. }
         | Action::Assign { target, .. }
@@ -456,6 +479,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             );
             let op = generated::find(&cmd)?;
             guard(p.read_only, &op.method, cli.yes, cli.dry_run)?;
+            change.files.validate(change.input.as_deref())?;
             let mut payload = if let Some(file) = &change.input {
                 api::input(file)?
             } else {
@@ -510,7 +534,19 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             let c = client()?;
             let mut req = generated::request(&c, &cmd, args)?;
             req.body = Some(jira::core::Body::Json(payload));
-            api::send(&c, &req, cli.dry_run, false, cli.compact).await
+            if change.files.paths.is_empty() {
+                return api::send(&c, &req, cli.dry_run, false, cli.compact).await;
+            }
+            let upload = change.files.prepare(cli, &p).await?;
+            if cli.dry_run {
+                let mut preview = api::preview(&req);
+                preview["upload"] = upload.preview();
+                return emit(&preview, cli.compact);
+            }
+            let result = c.send_raw(&req).await?;
+            upload
+                .after_change(cli, &p, result, issue_key.as_deref())
+                .await
         }
     }
 }

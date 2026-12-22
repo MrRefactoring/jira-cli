@@ -27,7 +27,8 @@ Cloud search reads earlier pages to reach an offset. Data Center uses startAt.
 4. Run `jira api cloud issues get DEMO-1 --dry-run` to check the request.
 
 A command in the catalog does not prove that the account has permission to use it.
-A low-level command returns one response.
+A low-level command returns one response by default.
+Use `--all` to read all items if the command supports pagination.
 
 ## Change data
 
@@ -36,9 +37,39 @@ The preview can contain private issue data. Do not copy the preview to public lo
 Use `--yes` only if the user authorized the change.
 If a request times out, check the resource before you retry the change.
 
+## Use a Git branch
+
+Use `jira status` to see the issue keys in the current branch.
+Specify the issue key for a change.
+Use `--from-branch` only if the user selected the branch as the source of the key.
+The command `jira issue start` includes the issue summary in the branch name by default.
+Use `--branch` to specify a name without the summary.
+
+## Recover a Cloud move
+
+1. Run `jira plan` to check the plan status.
+2. Run `jira issue move --apply-plan ID --dry-run` to inspect the plan.
+3. Check that the user authorized the selected issues and the destination.
+4. Use `--yes` with the authorized plan ID to continue.
+
+If the plan has a task ID, the CLI checks the task before it sends another batch.
+If the submission has no task ID, the CLI checks the issues in Jira.
+If the result contains `confirmation_required`, stop.
+Check that the original task stopped.
+Get approval for the new plan ID before you continue.
+
+## Attach files
+
+Use one `--attach` argument for each file.
+Use `--attach -` to read one file from standard input.
+If the upload fails after Jira saves the issue, keep the issue key.
+Check the attachments on that issue.
+Use `jira issue attach KEY` for missing files only.
+Do not create the issue again.
+
 ## Errors
 
-Read the exit code and stderr. Read command results from stdout.
+Read the exit code. Check stderr for errors. Read command results from stdout.
 Exit code 4 indicates a permission or policy error. Exit code 13 indicates that the change needs confirmation.
 
 ## Reference

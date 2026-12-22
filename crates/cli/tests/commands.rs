@@ -772,7 +772,6 @@ fn start_reads_summary_then_switches_before_transition() {
 
 #[test]
 fn move_plan_resumes_tracking_without_repeating_search_or_submission() {
-    use std::io::Read;
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
@@ -807,23 +806,8 @@ fn move_plan_resumes_tracking_without_repeating_search_or_submission() {
             (myself, me),
         ] {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(line.starts_with(request), "{line} expected {request}");
-            let mut size = 0;
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
-                    size = len.trim().parse().unwrap();
-                }
-            }
+            let body = read_request(&socket, request);
             if request == submit {
-                let mut body = vec![0; size];
-                reader.read_exact(&mut body).unwrap();
                 let parsed: Value = serde_json::from_slice(&body).unwrap();
                 let mapping = &parsed["targetToSourcesMapping"]["OPS,10002"];
                 assert_eq!(mapping["inferSubtaskTypeDefault"], false);
@@ -911,7 +895,6 @@ fn issue_actions_select_native_routes_and_require_confirmation() {
 
 #[test]
 fn lost_move_response_requires_a_new_confirmation_and_rechecks_late_changes() {
-    use std::io::Read;
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
@@ -941,21 +924,7 @@ fn lost_move_response_requires_a_new_confirmation_and_rechecks_late_changes() {
             (fetch, json!({"issues":[issue("2","OPS-8")]})),
         ] {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(line.starts_with(request), "{line} expected {request}");
-            let mut size = 0;
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
-                    size = len.trim().parse().unwrap();
-                }
-            }
-            reader.read_exact(&mut vec![0; size]).unwrap();
+            read_request(&socket, request);
             if payload.is_null() {
                 continue;
             }
@@ -1004,4 +973,95 @@ fn lost_move_response_requires_a_new_confirmation_and_rechecks_late_changes() {
     run(&retry[..4], 13);
     assert_eq!(run(&retry, 0)["status"], "complete");
     server.join().unwrap();
+}
+
+fn read_request(socket: &std::net::TcpStream, request: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with(request), "{line} expected {request}");
+    let mut size = 0;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
+            size = len.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; size];
+    reader.read_exact(&mut body).unwrap();
+    body
+}
+
+#[test]
+fn attachments_check_limits_and_keep_the_created_issue_on_partial_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("one.txt"), "alpha").unwrap();
+    std::fs::write(dir.path().join("two.txt"), "beta").unwrap();
+    for (deployment, v) in [("dc", 2), ("cloud", 3)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let meta = format!("GET /rest/api/{v}/attachment/meta ");
+            let create = format!("POST /rest/api/{v}/issue ");
+            let upload = format!("POST /rest/api/{v}/issue/OPS-8/attachments ");
+            for (request, payload) in [
+                (&meta, json!({"enabled":true,"uploadLimit":4})),
+                (&meta, json!({"enabled":true,"uploadLimit":5})),
+                (&create, json!({"key":"OPS-8"})),
+                (&upload, json!([{"id":"1"}])),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let bytes = read_request(&socket, request);
+                if request == &upload {
+                    let data = String::from_utf8(bytes).unwrap();
+                    assert_eq!(data.matches("name=\"file\"").count(), 2);
+                    assert!(data.contains("alpha") && data.contains("beta"));
+                }
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.to_string().len(),payload).unwrap();
+            }
+        });
+        let run = |flag: &str, code| {
+            exec(
+                cli()
+                    .current_dir(dir.path())
+                    .env("JIRA_HOST", &host)
+                    .env("JIRA_TYPE", deployment)
+                    .args([
+                        "issue",
+                        "create",
+                        "--type",
+                        "Task",
+                        "--project",
+                        "OPS",
+                        "--summary",
+                        "Demo",
+                        "--attach",
+                        "one.txt",
+                        "--attach",
+                        "two.txt",
+                        flag,
+                    ]),
+                code,
+            )
+        };
+        assert_eq!(run("--dry-run", 0)["upload"]["files"][0]["size"], 5);
+        assert!(
+            run("--yes", 2)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("upload limit")
+        );
+        let partial = run("--yes", 10);
+        assert!(
+            partial["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("OPS-8")
+        );
+        server.join().unwrap();
+    }
 }
