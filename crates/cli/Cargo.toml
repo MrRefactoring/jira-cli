@@ -26,3 +26,12 @@ path = "src/main.rs"
 [[bin]]
 name = "jrs"
 path = "src/jrs.rs"
+
+[dependencies.clap_complete]
+version = "4.6"
+
+[dependencies.rpassword]
+version = "7"
+
+[dependencies.csv]
+version = "1"

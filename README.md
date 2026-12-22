@@ -42,10 +42,18 @@ These results compare the list commands in [ankitpokhrel v1.7.0](https://github.
 | Interactive TUI | Yes | Yes | Planned |
 | Default in pipes | Plain text | JSON | JSON |
 | JSON | Yes | Yes | Yes |
-| CSV | Yes | — | Planned |
+| CSV | Yes | — | Yes |
 | NDJSON | — | — | Yes |
 | Built-in jq filters | — | — | Planned |
 
 ## Development
 
 Run `cargo test --locked --workspace`. To regenerate, use [apis-code-gen](https://github.com/MrRefactoring/apis-code-gen/commit/6e098e662f46367b2b2f09a63b7f354f3b216126) in a sibling checkout. Run `pnpm install --frozen-lockfile` and `pnpm start:jira:cli` there. Review changes in `crates/api/src/generated` against the SDK manifest.
+
+## Profiles and field metadata
+
+Use `jira auth login -p demo` to verify an existing profile and save its credential in the operating system store. Supply a Data Center PAT or use a Cloud account with an email in the profile. Use `--with-token` for standard input. Run `jira auth logout -p demo` to remove the saved credential. The CLI has no plaintext fallback. For automation, use an isolated environment with `JIRA_HOST`, `JIRA_TYPE` and the credentials for that site.
+
+Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs.
+
+For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).

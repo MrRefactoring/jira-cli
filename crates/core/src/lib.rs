@@ -1,3 +1,4 @@
+mod credentials;
 use jira::{Auth, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -57,6 +58,9 @@ pub struct Profile {
     pub email: Option<String>,
     pub default_project: Option<String>,
     pub read_only: bool,
+    pub use_keyring: bool,
+    #[serde(skip)]
+    pub profile: Option<String>,
 }
 fn var(key: &str) -> Option<String> {
     env::var(key).ok().filter(|v| !v.is_empty())
@@ -104,6 +108,9 @@ impl Config {
                 .ok_or_else(|| Failure::config("Unknown profile"))?
                 .clone()
         };
+        if !key.is_empty() {
+            p.profile = Some(key.clone());
+        }
         if explicit.is_none()
             && let Some(host) = var("JIRA_HOST")
         {
@@ -161,6 +168,14 @@ impl Profile {
             .into());
         }
         let mut host = self.host.clone();
+        let external = matches!(surface, "admin" | "userManagement" | "userProvisioning");
+        if !external
+            && !self.use_keyring
+            && let Some(host) = var("JIRA_HOST")
+            && self.host.trim_end_matches('/') != host.trim_end_matches('/')
+        {
+            return Err(Failure::config("JIRA_HOST differs from the selected profile. Unset the conflicting environment before connecting.").into());
+        }
         let auth = match surface {
             "admin" | "userManagement" | "userProvisioning" => {
                 host = "https://api.atlassian.com".to_owned();
@@ -173,6 +188,7 @@ impl Profile {
                     var(key).ok_or_else(|| Failure::config(format!("Set {key}")))?,
                 ))
             }
+            _ if dc && self.use_keyring => Some(self.saved_auth()?),
             _ if dc => var("JIRA_PAT").map(Auth::bearer).or_else(|| {
                 var("JIRA_USERNAME")
                     .zip(var("JIRA_PASSWORD"))
@@ -187,16 +203,18 @@ impl Profile {
                     }
                     host = format!("https://api.atlassian.com/jsm/assets/workspace/{id}/v1");
                 }
-                var("JIRA_API_TOKEN")
-                    .map(|t| {
-                        self.email
-                            .clone()
-                            .map(|email| Auth::api_token(email, t))
-                            .ok_or_else(|| Failure::config("Set JIRA_EMAIL"))
-                    })
-                    .transpose()?
+                if self.use_keyring {
+                    Some(self.saved_auth()?)
+                } else {
+                    var("JIRA_API_TOKEN")
+                        .map(|t| self.token_auth(t))
+                        .transpose()?
+                }
             }
         };
+        Self::transport(&host, auth)
+    }
+    pub fn transport(host: &str, auth: Option<Auth>) -> Result<Client> {
         let http = jira::reqwest::Client::builder()
             .redirect(jira::reqwest::redirect::Policy::none())
             .build()?;
@@ -227,3 +245,4 @@ pub fn guard(read_only: bool, method: &str, yes: bool, dry_run: bool) -> Result<
     }
     Ok(())
 }
+pub mod fields;

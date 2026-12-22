@@ -134,3 +134,69 @@ fn cloud_walks_cursors_for_offset_and_stops_at_limit() {
     assert_eq!(rows[0]["key"], "C-2");
     assert_eq!(rows.as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn profiles_are_isolated_and_auth_previews_never_save_tokens() {
+    let root = std::env::temp_dir().join(format!("jira-profile-test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let run = |args: &[&str], code: i32| {
+        exec(
+            cli()
+                .env("JIRA_CONFIG_DIR", &root)
+                .env("JIRA_API_TOKEN", "redaction-fixture")
+                .args(args),
+            code,
+        )
+    };
+    run(
+        &[
+            "init",
+            "--profile",
+            "dc",
+            "--type",
+            "dc",
+            "--host",
+            "https://example.invalid",
+            "--read-only",
+        ],
+        0,
+    );
+    run(&["auth", "login", "--dry-run"], 0);
+    assert_eq!(run(&["auth", "list"], 0)["active"], "dc");
+    assert_eq!(
+        run(&["api", "dc", "issues", "delete", "TEST-1", "--yes"], 4)["error"]["code"],
+        "READ_ONLY"
+    );
+    let file = root.join("config.toml");
+    let cfg = std::fs::read_to_string(&file).unwrap();
+    assert!(!cfg.contains("redaction-fixture"));
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn rejects_bad_limits_and_conflicting_identifiers() {
+    assert_eq!(
+        exec(
+            cli().args(["issue", "list", "--limit", "0", "--dry-run"]),
+            2
+        )["error"]["code"],
+        "INVALID_ARGUMENTS"
+    );
+    assert_eq!(
+        exec(
+            cli().args([
+                "api",
+                "cloud",
+                "issues",
+                "get",
+                "TEST-1",
+                "--id",
+                "1",
+                "--dry-run"
+            ]),
+            2
+        )["error"]["code"],
+        "INVALID_ARGUMENTS"
+    );
+}

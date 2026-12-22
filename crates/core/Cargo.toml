@@ -17,3 +17,5 @@ serde_json.workspace = true
 toml = "1"
 directories = "6"
 url = "2"
+keyring = { version = "3.6.3", features = ["apple-native","windows-native","sync-secret-service","crypto-rust","vendored"] }
+rusqlite = { version = "0.39", features = ["bundled"] }

@@ -1,5 +1,8 @@
 mod api;
+mod auth;
+mod fields;
 mod issues;
+mod output;
 use clap::{Parser, Subcommand};
 use jira_rs_cli_api as generated;
 use jira_rs_cli_core::{Config, Failure, Profile, Result, config_path};
@@ -32,6 +35,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    #[command(about = "Find Jira fields by name or ID")]
+    Field {
+        #[command(subcommand)]
+        action: fields::Action,
+        #[arg(long, global = true)]
+        no_cache: bool,
+    },
+    #[command(about = "Inspect or clear local field metadata")]
+    Cache {
+        #[arg(value_parser=["status","clear"])]
+        action: String,
+    },
     #[command(about = "Show SDK and catalog versions")]
     Version,
     #[command(about = "List commands, search the catalog, or inspect a command")]
@@ -63,12 +78,13 @@ enum Cmd {
         #[arg(value_parser=["path","list","validate"])]
         action: String,
     },
-    #[command(about = "Inspect or select a profile")]
+    #[command(about = "Manage accounts and saved credentials")]
     Auth {
-        #[arg(value_parser=["list","status","switch"])]
-        action: String,
-        name: Option<String>,
+        #[command(subcommand)]
+        action: auth::Action,
     },
+    #[command(about = "Generate shell completion scripts")]
+    Completion { shell: clap_complete::Shell },
     #[command(about = "Check server and authentication using read-only requests")]
     Doctor,
     #[command(about="Search and view issues",visible_aliases=["i","issues"])]
@@ -133,6 +149,8 @@ fn resolve(cli: &Cli) -> Result<Profile> {
 
 async fn run(cli: &Cli) -> Result<()> {
     let v = match &cli.cmd {
+        Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
+        Cmd::Cache { action } => fields::cache(cli, action)?,
         Cmd::Version => {
             json!({"version":env!("CARGO_PKG_VERSION"),"sdk":"0.6.0","operations":generated::catalog().count()})
         }
@@ -158,6 +176,7 @@ async fn run(cli: &Cli) -> Result<()> {
                 email: email.clone(),
                 default_project: project.clone(),
                 read_only: cli.read_only,
+                ..Default::default()
             };
             p.validate()?;
             cfg.profiles.insert(key.to_owned(), p);
@@ -174,41 +193,21 @@ async fn run(cli: &Cli) -> Result<()> {
             }
             json!({"valid":true})
         }
-        Cmd::Config { .. } | Cmd::Auth { action: _, name: _ }
-            if matches!(&cli.cmd, Cmd::Config { .. })
-                || matches!(&cli.cmd,Cmd::Auth{action,..} if action=="list") =>
-        {
-            let cfg = Config::load()?;
-            json!({"active":cfg.active_profile,"profiles":cfg.profiles.keys().collect::<Vec<_>>()})
-        }
-        Cmd::Auth { action, name } if action == "switch" => {
-            let mut cfg = Config::load()?;
-            let key = name.as_deref().ok_or("Specify profile")?;
-            cfg.resolve(Some(key))?;
-            cfg.active_profile = key.to_owned();
-            if !cli.dry_run {
-                cfg.save()?
-            }
-            json!({"active":key,"saved":!cli.dry_run})
-        }
-        Cmd::Config { .. } => unreachable!(),
-        Cmd::Auth { .. } | Cmd::Doctor => {
-            let p = resolve(cli)?;
-            let c = p.client(&p.deployment)?;
-            let mut status = json!({"deployment":p.deployment,"readOnly":p.read_only});
-            if matches!(cli.cmd, Cmd::Doctor) {
-                let name = format!("{} server-info get", p.deployment);
-                let info = c
-                    .send_raw(&generated::request(&c, &name, generated::Args::default())?)
-                    .await?;
-                status["version"] = info["version"].clone();
-            }
-            let name = format!("{} myself get-current-user", p.deployment);
-            let me = c
-                .send_raw(&generated::request(&c, &name, generated::Args::default())?)
-                .await?;
-            status["user"] = me["displayName"].clone();
-            status
+        Cmd::Config { .. } => auth::list()?,
+        Cmd::Auth { action } => auth::run(cli, action).await?,
+        Cmd::Doctor => auth::status(cli, true).await?,
+        Cmd::Completion { shell } => {
+            use clap::CommandFactory;
+            let name = std::env::args()
+                .next()
+                .filter(|x| {
+                    std::path::Path::new(x)
+                        .file_stem()
+                        .is_some_and(|s| s == "jrs")
+                })
+                .map_or("jira", |_| "jrs");
+            clap_complete::generate(*shell, &mut Cli::command(), name, &mut std::io::stdout());
+            return Ok(());
         }
         Cmd::Issue { action } => return issues::run(cli, action).await,
     };

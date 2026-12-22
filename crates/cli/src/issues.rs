@@ -4,7 +4,7 @@ use jira::futures_util::{StreamExt, TryStreamExt};
 use jira::jql::{field, func};
 use jira_rs_cli_core::{Config, Profile, guard};
 use serde_json::{Value, json};
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::num::NonZeroU32;
 
 #[derive(Subcommand)]
@@ -92,10 +92,10 @@ pub struct List {
     all: bool,
     #[arg(long)]
     flat: bool,
-    #[arg(long, conflicts_with = "quiet")]
-    ndjson: bool,
+    #[command(flatten)]
+    output: crate::output::Output,
     #[arg(long)]
-    quiet: bool,
+    no_headers: bool,
 }
 
 impl List {
@@ -197,22 +197,6 @@ fn normalize(mut v: Value, flat: bool) -> Value {
     result
 }
 
-fn table(v: &Value) -> Result<()> {
-    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
-    let status = v["status"]["name"]
-        .as_str()
-        .or_else(|| v["status"].as_str())
-        .unwrap_or("-");
-    writeln!(
-        std::io::stdout(),
-        "{:<14} {:<18} {}",
-        clean(v["key"].as_str().unwrap_or("-")),
-        clean(status),
-        clean(v["summary"].as_str().unwrap_or(""))
-    )?;
-    Ok(())
-}
-
 pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
     let p = if cli.dry_run || matches!(action,Action::List(args) if args.print_jql) {
         let cfg = Config::load()?;
@@ -232,7 +216,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
         resolve(cli)?
     };
     let dc = p.deployment == "dc";
-    let interactive = !cli.json && !cli.compact && std::io::stdout().is_terminal();
+
     match action {
         Action::List(args) => {
             let jql = args.query(p.default_project.as_ref())?;
@@ -274,7 +258,8 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             };
             let mut skipped = if dc { 0 } else { offset };
             let mut count = 0;
-            let mut rows = Vec::new();
+            let mut rows =
+                crate::output::Rows::new(cli, &args.output, &args.fields, args.no_headers)?;
             while count < limit {
                 let Some(row) = stream.try_next().await? else {
                     break;
@@ -283,26 +268,10 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                     skipped -= 1;
                     continue;
                 }
-                let v = normalize(row?, args.flat);
-                if args.ndjson {
-                    emit(&v, true)?
-                } else if args.quiet {
-                    writeln!(
-                        std::io::stdout(),
-                        "{}",
-                        v["key"].as_str().ok_or("Missing issue key")?
-                    )?
-                } else if interactive {
-                    table(&v)?
-                } else {
-                    rows.push(v)
-                }
+                rows.push(normalize(row?, args.flat))?;
                 count += 1;
             }
-            if !args.ndjson && !args.quiet && !interactive {
-                emit(&Value::Array(rows), cli.compact)?
-            }
-            Ok(())
+            rows.finish(cli.compact)
         }
         Action::View {
             key,
