@@ -76,16 +76,8 @@ pub struct List {
     print_jql: bool,
     #[command(flatten)]
     selection: fields::Selection,
-    #[arg(long,conflicts_with_all=["paginate","all"])]
-    limit: Option<usize>,
-    #[arg(long, conflicts_with = "paginate")]
-    offset: Option<usize>,
-    #[arg(long, conflicts_with = "all")]
-    paginate: Option<String>,
-    #[arg(long)]
-    page_size: Option<NonZeroU32>,
-    #[arg(long)]
-    all: bool,
+    #[command(flatten)]
+    window: crate::pagination::Window,
     #[arg(long)]
     flat: bool,
     #[command(flatten)]
@@ -95,26 +87,6 @@ pub struct List {
 }
 
 impl List {
-    fn bounds(&self) -> Result<(usize, usize)> {
-        let (offset, limit) = if let Some(spec) = &self.paginate {
-            let (o, l) = spec.split_once(':').unwrap_or(("0", spec));
-            (o.parse()?, l.parse()?)
-        } else {
-            (
-                self.offset.unwrap_or_default(),
-                if self.all {
-                    usize::MAX
-                } else {
-                    self.limit.unwrap_or(100)
-                },
-            )
-        };
-        if limit == 0 {
-            return Err("Limit must be positive".into());
-        }
-        Ok((offset, limit))
-    }
-
     fn query(&self, default: Option<&String>, default_jql: Option<&String>) -> Result<String> {
         let mut clauses = Vec::new();
         let jql = self.jql.as_ref().or(default_jql);
@@ -247,9 +219,10 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 return Ok(());
             }
             let selected = args.selection.select(cli, true)?;
-            let (offset, limit) = args.bounds()?;
+            let (offset, limit) = args.window.bounds(100)?;
             let size = i64::from(
-                args.page_size
+                args.window
+                    .page_size
                     .map_or(limit.min(100) as u32, NonZeroU32::get),
             );
             let c = client()?;

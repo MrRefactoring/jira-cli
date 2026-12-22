@@ -18,8 +18,30 @@ pub struct Operation {
     pub path: String,
     pub stability: String,
     pub streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pagination: Option<Pagination>,
     pub sender: String,
     pub fields: Vec<Field>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Pagination {
+    pub kind: String,
+    pub items: String,
+    pub position: Option<String>,
+    #[serde(default)]
+    pub in_body: bool,
+    pub size: Option<String>,
+    #[serde(default)]
+    pub size_in_body: bool,
+    pub next: Option<String>,
+    #[serde(default)]
+    pub url: bool,
+    pub last: Option<String>,
+    pub total: Option<String>,
+    pub start: Option<String>,
+    pub stride: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

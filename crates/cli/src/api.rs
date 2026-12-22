@@ -1,9 +1,10 @@
+use crate::pagination;
 use crate::{
     Cli, Result, emit,
     generated::{self, Args, Field, Operation},
     schema,
 };
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, Args as ClapArgs, Command, FromArgMatches};
 use jira::core::{Body, QueryValue, RequestConfig};
 use jira_rs_cli_core::guard;
 use serde_json::{Value, json};
@@ -18,6 +19,14 @@ fn parser(op: &Operation) -> Command {
         .arg(Arg::new("profile").long("profile").short('p'))
 }
 
+fn flag<'a>(op: &Operation, field: &'a Field) -> &'a str {
+    match (op.streaming, field.name.as_str()) {
+        (true, "limit") => "api-limit",
+        (true, "offset") => "api-offset",
+        (_, name) => name,
+    }
+}
+
 pub fn operation(op: &Operation) -> Command {
     let mut cmd = Command::new(
         op.command
@@ -28,9 +37,12 @@ pub fn operation(op: &Operation) -> Command {
     )
     .about(format!("{} {} ({})", op.method, op.path, op.stability))
     .arg(Arg::new("raw").long("raw").action(ArgAction::SetTrue));
+    if op.streaming {
+        cmd = pagination::Options::augment_args(cmd);
+    }
     let mut i = 0;
     for field in &op.fields {
-        let n = &field.name;
+        let n = &flag(op, field).to_owned();
         let mut arg = Arg::new(n).long(n).help(format!(
             "{} · {}{}",
             field.location,
@@ -179,7 +191,7 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
     )?;
     let mut values = Args::default();
     for f in &op.fields {
-        let mut arg = m.get_one::<String>(&f.name);
+        let mut arg = m.get_one::<String>(flag(&op, f));
         if f.location == "path" {
             arg = arg.or_else(|| m.get_one::<String>(&format!("pos-{}", f.name)))
         }
@@ -199,12 +211,24 @@ pub async fn run(cli: &Cli, args: &[String]) -> Result<()> {
             return Err(format!("Missing --{}", f.name).into());
         }
     }
-    let c = if let Some(p) = profile {
+    let c = if let Some(p) = &profile {
         p.client(&op.surface)?
     } else {
         offline_client()?
     };
-    let req = generated::request(&c, &op.command, values)?;
+    let mut req = generated::request(&c, &op.command, values)?;
+    if let Some(plan) = &op.pagination {
+        let options = pagination::Options::from_arg_matches(&m)?;
+        pagination::prepare(&mut req, plan, &options)?;
+        if options.window.enabled() || options.pages {
+            if m.get_flag("raw") {
+                return Err("Use --pages to preserve page envelopes".into());
+            }
+            if let Some(profile) = &profile {
+                return options.run(cli, &c, req, &op, profile).await;
+            }
+        }
+    }
     send(
         &c,
         &req,

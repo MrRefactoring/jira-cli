@@ -6,6 +6,7 @@ mod fields;
 mod filter;
 mod issues;
 mod output;
+mod pagination;
 use clap::{Parser, Subcommand};
 use jira_rs_cli_api as generated;
 use jira_rs_cli_core::{Config, Failure, Profile, Result, config_path};

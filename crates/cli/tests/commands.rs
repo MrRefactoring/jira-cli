@@ -331,3 +331,101 @@ fn filters_stream_or_aggregate_before_formatting() {
     assert_eq!(yaml["data"][0]["key"], "T-1");
     server.join().unwrap();
 }
+
+#[test]
+fn jsm_participant_pagination_sends_only_one_change() {
+    for (action, method) in [
+        ("add-request-participants", "POST"),
+        ("remove-request-participants", "DELETE"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(
+                    line.starts_with(if i == 0 { method } else { "GET " }),
+                    "{line}"
+                );
+                assert!(line.contains("/rest/servicedeskapi/request/T-1/participant?"));
+                assert!(line.contains("limit=1"));
+                if i == 1 {
+                    assert!(line.contains("start=1"));
+                }
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(size) = line.to_lowercase().strip_prefix("content-length: ") {
+                        length = size.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                std::io::Read::read_exact(&mut reader, &mut bytes).unwrap();
+                assert_eq!(length > 0, i == 0);
+                let payload =
+                    json!({"start":i,"isLastPage":i==1,"values":[{"name":format!("u{i}")}]})
+                        .to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+            }
+        });
+        let result = exec(
+            cli().env("JIRA_HOST", &host).env("JIRA_TYPE", "dc").args([
+                "api",
+                "jsm-dc",
+                "customer-requests",
+                action,
+                "T-1",
+                "--request-participant-update",
+                r#"{"usernames":["u0"]}"#,
+                "--page-size",
+                "1",
+                "--all",
+                "--yes",
+            ]),
+            0,
+        );
+        server.join().unwrap();
+        assert_eq!(result, json!([{"name":"u0"},{"name":"u1"}]));
+    }
+}
+
+#[test]
+fn native_paging_arguments_are_distinct_from_cli_bounds() {
+    let result = exec(
+        cli().args([
+            "api",
+            "cloud",
+            "audit-records",
+            "list",
+            "--api-limit",
+            "5",
+            "--api-offset",
+            "12",
+            "--dry-run",
+        ]),
+        0,
+    );
+    assert_eq!(result["query"]["offset"], "12");
+    assert_eq!(result["query"]["limit"], "5");
+    let result = exec(
+        cli().args([
+            "api",
+            "cloud",
+            "audit-records",
+            "list",
+            "--limit",
+            "17",
+            "--page-size",
+            "3",
+            "--dry-run",
+        ]),
+        0,
+    );
+    assert_eq!(result["query"]["limit"], "3");
+}
