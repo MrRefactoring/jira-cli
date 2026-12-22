@@ -11,7 +11,20 @@ pub struct Fields {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct IssueTemplate {
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Option<Vec<String>>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Issue {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub templates: BTreeMap<String, IssueTemplate>,
     pub default_type: Option<String>,
     pub fields: Option<Vec<String>>,
     pub jql: Option<String>,
@@ -77,6 +90,7 @@ impl Project {
         })?;
         self.project = local.project.or(self.project.take());
         self.profile = local.profile.or(self.profile.take());
+        self.issue.templates.extend(local.issue.templates);
         self.issue.fields = local.issue.fields.or(self.issue.fields.take());
         self.issue.default_type = local.issue.default_type.or(self.issue.default_type.take());
         self.issue.jql = local.issue.jql.or(self.issue.jql.take());

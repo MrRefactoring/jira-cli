@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 mod assets;
 mod editor;
 mod movement;
+mod templates;
 mod text;
 mod uploads;
 #[derive(Subcommand)]
@@ -39,6 +40,18 @@ pub enum Action {
         change: Box<Change>,
         #[arg(long)]
         description: Option<String>,
+        #[arg(
+            long,
+            help = "Use a configured issue template or the built-in bug, task or story"
+        )]
+        template: Option<String>,
+        #[arg(
+            long = "var",
+            requires = "template",
+            value_name = "NAME=VALUE",
+            help = "Set a template variable. Repeat for more variables"
+        )]
+        variables: Vec<String>,
         #[arg(long, conflicts_with = "description")]
         description_file: Option<std::path::PathBuf>,
         #[arg(
@@ -665,9 +678,6 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             if let Some(v) = &change.kind {
                 fields.insert("issuetype".into(), json!({"name":v}));
             }
-            if !edit && let Some(v) = &cli.project.issue.default_type {
-                fields.entry("issuetype").or_insert(json!({"name":v}));
-            }
             if let Some(v) = &change.project {
                 fields.insert("project".into(), json!({"key":v}));
             } else if !edit && let Some(v) = &p.default_project {
@@ -677,6 +687,22 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .updates
                 .apply(cli, &p, issue_key.as_deref(), &mut payload)
                 .await?;
+            if let Action::Create {
+                template,
+                variables,
+                ..
+            } = action
+            {
+                if let Some(name) = template {
+                    templates::apply(&cli.project.issue, name, variables, dc, &mut payload)?;
+                }
+                if let Some(v) = &cli.project.issue.default_type
+                    && payload["fields"].get("issuetype").is_none()
+                    && payload["update"].get("issuetype").is_none()
+                {
+                    payload["fields"]["issuetype"] = json!({"name":v});
+                }
+            }
             let editor = if change.editor {
                 let format = match action {
                     Action::Create {

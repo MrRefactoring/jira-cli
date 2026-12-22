@@ -58,6 +58,15 @@ If the result contains `confirmation_required`, stop.
 Check that the original task stopped.
 Get approval for the new plan ID before you continue.
 
+## Use an issue template
+
+Use `jira issue create --template NAME --dry-run`.
+The built-in templates are `bug`, `task` and `story`.
+A project can replace a template.
+Use `--var NAME=VALUE` for each variable.
+Check the project, issue type, summary, description, priority and labels.
+Do not put credentials in variables.
+
 ## Write text
 
 Use `--description` with `jira issue create`.

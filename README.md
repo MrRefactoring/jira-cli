@@ -90,6 +90,38 @@ jira issue list --yaml --with-meta
 
 For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
 
+## Create issues from templates
+
+Choose `bug`, `task` or `story` for a built-in issue type and Markdown outline. Supply the summary yourself or use the editor.
+
+```sh
+jira issue create --project OPS --template bug --summary "Checkout timeout" --editor --dry-run
+```
+
+Define a named template in your user `config.toml` or in a repository's `.jira.toml`. A closer definition replaces the entire template of the same name. Use `--no-config` for built-ins only.
+
+```toml
+[issue.templates.regression]
+type = "Bug"
+summary = "Regression in {{component}}"
+description = """
+## Steps to reproduce
+
+{{steps}}
+"""
+priority = "High"
+labels = ["regression", "{{component}}"]
+```
+
+```sh
+jira issue create --project OPS --template regression \
+  --var component=checkout --var 'steps=Submit an expired card' --dry-run
+```
+
+Only the five fields above are valid in a template. Choose the project separately. Templates cannot set the assignee, run commands or read files. Variables come from `--var` and expand once. Names accept ASCII letters, digits, hyphens and underscores. Values in the description can contain Markdown. Missing required variables and duplicate assignments stop the command.
+
+A template fills missing fields and takes precedence over the default issue type. Values in `--input` override the template. Explicit field flags override the input. The editor runs last. Check the final project, issue type and fields before using `--yes`.
+
 ## Write descriptions and comments
 
 New descriptions and comments accept Markdown by default. The CLI converts the text to [Atlassian Document Format](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/) for Cloud and Jira wiki markup for Data Center. Check your [Data Center renderer settings](https://confluence.atlassian.com/servicemanagementserver103/editing-and-collaborating-on-issues-1488596917.html) before you rely on rich text.

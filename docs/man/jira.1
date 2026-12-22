@@ -64,6 +64,12 @@ Write JSON without indentation.
 Create a profile, manage credentials, inspect settings or check the connection.
 .It Cm issue
 List, view, create, edit, assign, transition, move or delete issues.
+For creation, select a built-in or configured template with
+.Fl Fl template Ar name .
+Repeat
+.Fl Fl var Ar NAME=VALUE
+to supply variables.
+Input fields and explicit flags override the template.
 For creation and editing, use
 .Fl Fl editor
 to edit the YAML summary and Markdown description in

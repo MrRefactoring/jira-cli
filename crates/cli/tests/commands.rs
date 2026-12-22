@@ -1409,3 +1409,124 @@ sed 's/Title/New/' "$2" > "$2.tmp" && mv "$2.tmp" "$2"
     }
     server.join().unwrap();
 }
+
+#[test]
+fn issue_templates_use_only_allowed_fields_and_respect_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        r#"
+[issue.templates.bug]
+summary="Global"
+type="Story"
+labels=["global"]
+[issue.templates.shared]
+summary="Shared"
+type="Task"
+"#,
+    )
+    .unwrap();
+    let project = root.join(".jira.toml");
+    std::fs::write(
+        &project,
+        r###"
+project="OPS"
+[issue]
+default_type="Task"
+[issue.templates.bug]
+type="Bug"
+summary="Broken {{ component }}"
+description="## {{component}}"
+priority="High"
+labels=["regression","{{component}}"]
+"###,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("input.json"),
+        r#"{"fields":{"summary":"Input","priority":{"name":"Low"},"labels":["input"]}}"#,
+    )
+    .unwrap();
+    let run = |deployment: &str, args: &[&str], code| {
+        exec(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", root)
+                .env("JIRA_TYPE", deployment)
+                .args(["issue", "create", "--dry-run", "--offline", "--template"])
+                .args(args),
+            code,
+        )
+    };
+    let args = ["bug", "--var", "component=login"];
+    let cloud = run("cloud", &args, 0);
+    let fields = &cloud["body"]["fields"];
+    assert_eq!(fields["project"]["key"], "OPS");
+    assert_eq!(fields["issuetype"]["name"], "Bug");
+    assert_eq!(fields["summary"], "Broken login");
+    assert_eq!(fields["labels"], json!(["regression", "login"]));
+    assert_eq!(
+        fields["description"]["content"][0]["content"][0]["text"],
+        "login"
+    );
+    let dc = run(
+        "dc",
+        &[
+            "bug",
+            "--var",
+            "component=login",
+            "--input",
+            "input.json",
+            "--priority",
+            "Highest",
+        ],
+        0,
+    );
+    let fields = &dc["body"]["fields"];
+    assert_eq!(fields["description"], "h2. login");
+    assert_eq!(fields["priority"]["name"], "Highest");
+    assert_eq!(fields["summary"], "Input");
+    assert_eq!(fields["labels"], json!(["input"]));
+    assert_eq!(
+        run("dc", &["shared"], 0)["body"]["fields"]["summary"],
+        "Shared"
+    );
+    assert_eq!(
+        run(
+            "cloud",
+            &[
+                "bug",
+                "--no-config",
+                "--summary",
+                "Demo",
+                "--project",
+                "WEB"
+            ],
+            0
+        )["body"]["fields"]["issuetype"]["name"],
+        "Bug"
+    );
+    assert_eq!(
+        run("dc", &["bug", "--var", "component=foo={{other}}"], 0)["body"]["fields"]["summary"],
+        "Broken foo={{other}}"
+    );
+    run("cloud", &["unknown"], 2);
+    run("dc", &["bug"], 2);
+    run(
+        "dc",
+        &["bug", "--var", "component=a", "--var", "component=b"],
+        2,
+    );
+    for forbidden in [
+        "project", "assignee", "command", "attach", "update", "reporter",
+    ] {
+        std::fs::write(
+            &project,
+            format!("[issue.templates.bug]\n{forbidden}='bad'"),
+        )
+        .unwrap();
+        assert_eq!(run("cloud", &args, 12)["error"]["code"], "CONFIGURATION");
+    }
+}
