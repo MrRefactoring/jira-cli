@@ -59,3 +59,16 @@ Use `jira field search points` to find fields. Use `jira field view customfield_
 For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).
 
 See [distribution rehearsal](docs/distribution.md) for a local npm installation test. The npm packages are not published.
+
+## Shell completion
+
+Use dynamic completion to include generated API operations and flags. The CLI reads the local catalog without connecting to Jira. Run one of these commands in the current shell. For the alternate executable, replace `jira` with `jrs`.
+
+| Shell | Command |
+| --- | --- |
+| Bash | `source <(JIRA_COMPLETE=bash jira)` |
+| Zsh | `source <(JIRA_COMPLETE=zsh jira)` |
+| Fish | `JIRA_COMPLETE=fish jira \| source` |
+| PowerShell | `$env:JIRA_COMPLETE='powershell'` then `jira \| Out-String \| Invoke-Expression` then `Remove-Item Env:JIRA_COMPLETE` |
+
+For example, type `jira api cloud issues get --fi` and press Tab. To generate a static script for the top-level commands, run `jira completion zsh`. Installation leaves your shell profile unchanged.

@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod completion;
 mod fields;
 mod issues;
 mod output;
@@ -198,14 +199,7 @@ async fn run(cli: &Cli) -> Result<()> {
         Cmd::Doctor => auth::status(cli, true).await?,
         Cmd::Completion { shell } => {
             use clap::CommandFactory;
-            let name = std::env::args()
-                .next()
-                .filter(|x| {
-                    std::path::Path::new(x)
-                        .file_stem()
-                        .is_some_and(|s| s == "jrs")
-                })
-                .map_or("jira", |_| "jrs");
+            let name = completion::name();
             clap_complete::generate(*shell, &mut Cli::command(), name, &mut std::io::stdout());
             return Ok(());
         }
@@ -214,8 +208,13 @@ async fn run(cli: &Cli) -> Result<()> {
     emit(&v, cli.compact)
 }
 
+fn main() -> ExitCode {
+    completion::complete();
+    execute()
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+async fn execute() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(v) => v,
         Err(e) => {

@@ -200,3 +200,34 @@ fn rejects_bad_limits_and_conflicting_identifiers() {
         "INVALID_ARGUMENTS"
     );
 }
+
+#[test]
+fn dynamic_completions_follow_the_local_api_catalog() {
+    for (input, expected) in [
+        ("api cl", "cloud"),
+        ("api cloud iss", "issues"),
+        ("api cloud issues ge", "get"),
+        ("api cloud issues get --fi", "--fields"),
+    ] {
+        let words = input.split_whitespace().collect::<Vec<_>>();
+        let output = Command::new(env!("CARGO_BIN_EXE_jira"))
+            .env_clear()
+            .env("JIRA_COMPLETE", "bash")
+            .env("_CLAP_COMPLETE_INDEX", words.len().to_string())
+            .args(["--", "jira"])
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|s| s == expected),
+            "{input}"
+        );
+    }
+}

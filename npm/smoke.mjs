@@ -26,6 +26,16 @@ try {
   const launcher = join(work, 'node_modules', manifest.name, 'bin', 'jira.cjs');
   const run = (...args) => execFileSync(process.execPath, [launcher, ...args], { encoding: 'utf8' });
   assert.equal(JSON.parse(run('version')).version, manifest.version);
+  for (const name of ['jira', 'jrs']) {
+    const script = execFileSync(process.execPath, [join(work, 'node_modules', manifest.name, manifest.bin[name])], {
+      env: { ...process.env, JIRA_COMPLETE: 'zsh' }, encoding: 'utf8',
+    });
+    assert.equal(script.split(/\r?\n/)[0], '#compdef ' + name);
+    if (process.platform !== 'win32') {
+      const file = join(work, 'node_modules', '.bin', name);
+      assert.equal(JSON.parse(execFileSync(file, ['version'])).version, manifest.version);
+    }
+  }
   const preview = JSON.parse(run('api', 'cloud', 'issues', 'get', 'DEMO-1', '--dry-run'));
   assert.equal(preview.path, '/rest/api/3/issue/DEMO-1');
   console.log(`Verified ${manifest.name}@${manifest.version} on ${target}`);

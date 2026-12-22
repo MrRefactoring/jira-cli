@@ -13,7 +13,7 @@
   },
   "bin": {
     "jira": "bin/jira.cjs",
-    "jrs": "bin/jira.cjs"
+    "jrs": "bin/jrs.cjs"
   },
   "files": [
     "bin"

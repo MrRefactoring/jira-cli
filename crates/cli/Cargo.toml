@@ -28,6 +28,7 @@ name = "jrs"
 path = "src/jrs.rs"
 
 [dependencies.clap_complete]
+features = ["unstable-dynamic"]
 version = "4.6"
 
 [dependencies.rpassword]

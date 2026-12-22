@@ -19,7 +19,7 @@ try {
   console.error(`Missing ${pkg}@${version}. Install @jira.js/cli with optional dependencies enabled.`);
   process.exit(1);
 }
-const name = basename(process.argv[1]) === 'jrs' ? 'jrs' : 'jira';
+const name = basename(process.argv[1], '.cjs') === 'jrs' ? 'jrs' : 'jira';
 const child = spawn(file, process.argv.slice(2), { argv0: name, stdio: 'inherit' });
 child.once('error', () => {
   console.error(`Cannot run ${pkg}. Check file permissions.`);
