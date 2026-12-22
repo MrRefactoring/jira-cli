@@ -1642,3 +1642,150 @@ fn browser_opens_saved_issues_only_after_success() {
     assert_eq!(result["url"], search);
     assert!(search.starts_with(&format!("{host}/issues/?jql=")) && search.contains("%26"));
 }
+
+#[test]
+fn dc_assignment_checks_interrupted_writes_and_replaces_uncertain_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/2/myself ";
+        let actor = json!({"name":"tester","key":"u7"});
+        let second = "PUT /rest/api/2/issue/2/assignee ";
+        let third = "PUT /rest/api/2/issue/3/assignee ";
+        let check = "GET /rest/api/2/issue/3?";
+        let mismatch = json!({"id":"3","fields":{"assignee":null}});
+        for (request, data) in [
+            (me, actor.clone()),
+            (
+                "GET /rest/api/2/search?",
+                json!({"startAt":0,"maxResults":100,"total":3,"issues":[{"id":"1"},{"id":"2"},{"id":"3"}]}),
+            ),
+            (me, actor.clone()),
+            ("PUT /rest/api/2/issue/1/assignee ", json!({})),
+            (second, Value::Null),
+            (me, actor.clone()),
+            (
+                "GET /rest/api/2/issue/2?",
+                json!({"id":"2","fields":{"assignee":{"name":"tester"}}}),
+            ),
+            (third, Value::Null),
+            (me, actor.clone()),
+            (check, mismatch.clone()),
+            (me, actor.clone()),
+            (check, mismatch),
+            (third, json!({})),
+            (me, actor),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request.starts_with("PUT") {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"name":"tester"})
+                );
+            }
+            if data.is_null() {
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_TYPE", "dc")
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["issue", "assign"])
+                .args(args),
+            code,
+        )
+    };
+    run(&["--jql", "project = QA", "--user", "@me"], 2);
+    let plan = run(&["--jql", "project = QA", "--user", "@me", "--all"], 0);
+    assert_eq!(plan["issueIds"], json!(["1", "2", "3"]));
+    let id = plan["planId"].as_str().unwrap();
+    run(&["--apply-plan", id], 13);
+    let apply = ["--apply-plan", id, "--yes"];
+    run(&apply, 10);
+    run(&apply, 10);
+    let next = run(&apply, 0);
+    assert_eq!(next["status"], "confirmation_required");
+    assert_eq!(next["issueIds"], json!(["3"]));
+    let next_id = next["planId"].as_str().unwrap();
+    assert_ne!(id, next_id);
+    let resume = ["--apply-plan", next_id, "--yes"];
+    assert_eq!(run(&resume, 0)["done"], 1);
+    assert_eq!(run(&resume, 0)["status"], "complete");
+    server.join().unwrap();
+}
+
+#[test]
+fn cloud_assignment_submits_only_frozen_ids_and_checks_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/3/myself ";
+        let actor = json!({"accountId":"actor"});
+        let submit = "POST /rest/api/3/bulk/issues/fields ";
+        let progress = "GET /rest/api/3/bulk/queue/321 ";
+        for (request, data) in [
+            (me, actor.clone()),
+            (
+                "GET /rest/api/3/search/jql?",
+                json!({"issues":[{"id":"11"},{"id":"11"},{"id":"12"},{"id":"13"}],"isLast":true}),
+            ),
+            (me, actor.clone()),
+            (me, actor.clone()),
+            (submit, json!({"taskId":"321"})),
+            (
+                progress,
+                json!({"status":"COMPLETE","processedAccessibleIssues":[11]}),
+            ),
+            (me, actor),
+            (
+                progress,
+                json!({"status":"COMPLETE","processedAccessibleIssues":[11,12]}),
+            ),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request == submit {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({
+                        "selectedActions":["assignee"],"selectedIssueIdsOrKeys":["11","12"],
+                        "editedFieldsInput":{"singleSelectClearableUserPickerFields":[{"fieldId":"assignee","user":{"accountId":"target"}}]}
+                    })
+                );
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["issue", "assign"])
+                .args(args),
+            code,
+        )
+    };
+    let plan = run(
+        &["--jql", "project = QA", "--user", "target", "--limit", "2"],
+        0,
+    );
+    assert_eq!(plan["issueIds"], json!(["11", "12"]));
+    let id = plan["planId"].as_str().unwrap();
+    assert_eq!(
+        run(&["--apply-plan", id, "--dry-run"], 0)["status"],
+        "ready"
+    );
+    let apply = ["--apply-plan", id, "--yes"];
+    run(&apply, 6);
+    assert_eq!(run(&apply, 0)["done"], 2);
+    server.join().unwrap();
+}

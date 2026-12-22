@@ -8,6 +8,8 @@ use std::io::Write;
 use std::num::NonZeroU32;
 
 mod assets;
+mod assignment;
+mod bulk;
 mod editor;
 mod movement;
 mod prompts;
@@ -106,8 +108,14 @@ pub enum Action {
     Assign {
         #[command(flatten)]
         target: crate::git::Target,
-        #[arg(long, value_name = "ACCOUNT_ID_OR_USERNAME")]
-        user: String,
+        #[arg(
+            long,
+            required_unless_present = "apply_plan",
+            value_name = "ACCOUNT_ID_OR_USERNAME"
+        )]
+        user: Option<String>,
+        #[command(flatten)]
+        plan: assignment::Options,
     },
     #[command(about = "Delete an issue and optionally its subtasks")]
     Delete {
@@ -471,6 +479,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             }
             emit(&upload.send(&p, &key).await?, cli.compact)
         }
+        Action::Assign { plan, user, .. } if plan.jql.is_some() || plan.apply_plan.is_some() => {
+            plan.run(cli, &p, user.as_deref()).await
+        }
         Action::Transitions(target)
         | Action::Transition { target, .. }
         | Action::Assign { target, .. }
@@ -501,7 +512,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 let mut args = generated::Args::default();
                 args.0.insert("issue-id-or-key".into(), json!(key));
                 match action {
-                    Action::Assign { user, .. } => {
+                    Action::Assign {
+                        user: Some(user), ..
+                    } => {
                         if user.trim().is_empty() {
                             return Err("Specify a user ID or username".into());
                         }

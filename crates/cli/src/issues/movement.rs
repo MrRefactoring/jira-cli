@@ -1,5 +1,5 @@
+use super::bulk::{self, task_id, wait};
 use jira::cloud::models::BulkFetchIssueRequest;
-use jira::futures_util::TryStreamExt;
 use jira_rs_cli_core::plans::Plans;
 use std::collections::BTreeMap;
 
@@ -11,7 +11,6 @@ use jira::cloud::{
 };
 use jira_rs_cli_core::guard;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 #[derive(Args)]
 pub struct Move {
@@ -56,32 +55,6 @@ fn payload(target: String, ids: Vec<String>, include: bool) -> IssueBulkMovePayl
         target_to_sources_mapping: Some([(target, mapping)].into()),
         ..Default::default()
     }
-}
-
-fn task_id(response: &Value) -> Result<&str> {
-    response["taskId"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            Failure(
-                15,
-                "SERVER",
-                "Missing task ID. Check Jira before resubmitting.".into(),
-            )
-            .into()
-        })
-}
-
-async fn wait(cloud: &CloudClient, id: &str) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(120), track(cloud, id))
-        .await
-        .map_err(|_| {
-            Failure(
-                9,
-                "TIMEOUT",
-                format!("Stopped waiting for task {id}. Check its status before resubmitting."),
-            )
-        })?
 }
 
 impl Move {
@@ -159,7 +132,7 @@ impl Move {
         if self.no_wait {
             return emit(&response, cli.compact);
         }
-        emit(&wait(&cloud, id).await?, cli.compact)
+        emit(&wait(&cloud, id, "MOVE_FAILED").await?, cli.compact)
     }
 
     async fn plan(&self, cli: &Cli, p: &Profile) -> Result<()> {
@@ -175,33 +148,7 @@ impl Move {
         if let Some(jql) = &self.jql {
             let target = self.destination()?;
             let limit = self.limit.map_or(usize::MAX, |n| n.get());
-            if jql.trim().is_empty() {
-                return Err("Specify a nonempty JQL query".into());
-            }
-            let search = cloud.issue_search();
-            let query = search
-                .search_issues()
-                .jql(jql.clone())
-                .fields(["id"])
-                .max_results(100);
-            let mut rows = std::pin::pin!(query.stream());
-            let mut ids = Vec::new();
-            let mut seen = std::collections::BTreeSet::new();
-            while ids.len() < limit {
-                let Some(row) = rows.try_next().await? else {
-                    break;
-                };
-                let id = row.id.ok_or("Missing issue ID")?;
-                if !id.bytes().all(|c| c.is_ascii_digit()) || id.is_empty() {
-                    return Err("Invalid issue ID".into());
-                }
-                if seen.insert(id.clone()) {
-                    ids.push(id);
-                }
-            }
-            if ids.is_empty() {
-                return Err("No issues matched the query".into());
-            }
+            let ids = bulk::ids(&cloud, None, jql, limit).await?;
             let changes = json!({"target":target});
             let id = if cli.dry_run {
                 None
@@ -269,57 +216,18 @@ impl Move {
                     cli.compact,
                 );
             }
-            let task = if let Some(task) = plan.task {
-                task
-            } else {
-                let request = cloud.issue_bulk_operations().submit_bulk_move(payload(
-                    target.to_string(),
-                    plan.ids[plan.done..end].to_vec(),
-                    false,
-                ));
-                let _lock = db.submission_lock()?;
-                db.claim(id, plan.done)?;
-                let response = request.send_raw().await.map_err(|e| {
-                    Failure(
-                        6,
-                        "CONFLICT",
-                        format!(
-                            "Plan {id} stopped ({}). Run --apply-plan {id} --yes again to reconcile without resubmitting.",
-                            Failure::classify(&e).1
-                        ),
-                    )
-                })?;
-                let task=task_id(&response).map_err(|_|Failure(6,"CONFLICT",format!("Missing task ID. Run --apply-plan {id} --yes again to reconcile without resubmitting.")))?.to_owned();
-                db.submitted(id, &task)?;
-                task
-            };
-            let result = wait(&cloud, &task).await?;
-            let processed = result["processedAccessibleIssues"]
-                .as_array()
-                .ok_or_else(|| {
-                    Failure(
-                        6,
-                        "CONFLICT",
-                        format!("Task {task} did not confirm the moved IDs. Check Jira."),
-                    )
-                })?;
-            let actual = processed
-                .iter()
-                .map(|n| {
-                    n.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| n.to_string())
-                })
-                .collect::<std::collections::BTreeSet<_>>();
-            if actual != plan.ids[plan.done..end].iter().cloned().collect() {
-                return Err(Failure(
-                    6,
-                    "CONFLICT",
-                    format!("Task {task} did not confirm all planned IDs. Check Jira."),
-                )
-                .into());
-            }
-            db.finish_batch(id, &task, end, end == plan.ids.len())?;
+            bulk::submit_batch(&db, &cloud, id, &plan, end, "MOVE_FAILED", || async {
+                cloud
+                    .issue_bulk_operations()
+                    .submit_bulk_move(payload(
+                        target.to_string(),
+                        plan.ids[plan.done..end].to_vec(),
+                        false,
+                    ))
+                    .send_raw()
+                    .await
+            })
+            .await?;
         }
     }
 }
@@ -389,71 +297,4 @@ async fn remaining_ids(cloud: &CloudClient, target: &str, ids: &[String]) -> Res
         }
     }
     Ok(remaining)
-}
-
-async fn track(cloud: &CloudClient, id: &str) -> Result<Value> {
-    loop {
-        let mut progress = cloud
-            .issue_bulk_operations()
-            .get_bulk_operation_progress(id)
-            .send_raw()
-            .await
-            .map_err(|e| {
-                let mut failure = Failure::classify(&e);
-                failure
-                    .2
-                    .push_str(&format!(". Check task {id} before resubmitting."));
-                failure
-            })?;
-        if progress["taskId"].as_str().is_some_and(|v| v != id) {
-            return Err(Failure(
-                15,
-                "SERVER",
-                format!("Progress response does not match task {id}"),
-            )
-            .into());
-        }
-        match progress["status"].as_str() {
-            Some("ENQUEUED" | "RUNNING" | "CANCEL_REQUESTED") => {
-                tokio::time::sleep(Duration::from_secs(1)).await
-            }
-            Some("COMPLETE") => {
-                if progress["failedAccessibleIssues"]
-                    .as_object()
-                    .is_some_and(|m| !m.is_empty())
-                    || progress["invalidOrInaccessibleIssueCount"]
-                        .as_u64()
-                        .unwrap_or_default()
-                        > 0
-                {
-                    return Err(Failure(
-                        10,
-                        "PARTIAL_FAILURE",
-                        format!(
-                            "Task {id} completed with issue errors. Check the task before retrying."
-                        ),
-                    )
-                    .into());
-                }
-                progress["taskId"] = json!(id);
-                return Ok(progress);
-            }
-            Some(status @ ("FAILED" | "CANCELLED" | "DEAD")) => {
-                return Err(Failure(
-                    15,
-                    "MOVE_FAILED",
-                    format!("Task {id} ended with status {status}"),
-                )
-                .into());
-            }
-            _ => {
-                return Err(Failure(
-                    15,
-                    "SERVER",
-                    format!("Unknown status for task {id}. Check Jira before resubmitting."),
-                )
-                .into());
-            }
-        }
-    }
 }

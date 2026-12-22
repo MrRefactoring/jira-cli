@@ -261,6 +261,18 @@ Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/
 
 The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
 
+### Assign issues by JQL
+
+```sh
+jira issue assign --jql 'project = QA AND assignee is EMPTY ORDER BY key' --user @me --limit 25
+jira issue assign --apply-plan PLAN_ID --dry-run
+jira issue assign --apply-plan PLAN_ID --yes
+```
+
+Choose a Cloud account ID, a Data Center username or `@me`. Use `--all` instead of `--limit` to include all matches. The first command saves the exact issue IDs and assignee for 24 hours. Add `--dry-run` to preview without saving. Review the saved plan before applying it with the same site, profile and account. Applying the plan does not run the query again.
+
+Cloud sends Bulk Edit requests for up to 1,000 IDs at a time and verifies the IDs in the task result. Data Center assigns one issue at a time and saves progress after each success. Both stop on failure. To resume, run the same apply command. The CLI polls a known Cloud task or reads the current assignee for an uncertain write. A matching assignee counts as complete. If an uncertain result does not match, inspect the replacement plan and confirm that the original operation stopped before approving its new ID.
+
 ### Plan a Cloud move by JQL
 
 ```sh
