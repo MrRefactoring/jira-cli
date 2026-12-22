@@ -29,7 +29,11 @@ pub fn parser(op: &Operation) -> Command {
             if n.ends_with("-id-or-key")
                 && op.fields.iter().filter(|x| x.location == "path").count() == 1
             {
-                arg = arg.visible_aliases(["id", "key"]);
+                for alias in ["id", "key"] {
+                    if !op.fields.iter().any(|f| f.name == alias) {
+                        arg = arg.visible_alias(alias);
+                    }
+                }
             }
             i += 1;
             cmd = cmd.arg(
@@ -210,7 +214,16 @@ mod tests {
             let op: Operation = serde_json::from_str(line).unwrap();
             assert_eq!(command, op.command);
             assert!(keys.insert(command));
-            parser(&op).debug_assert();
+            let parser = parser(&op);
+            let mut names = std::collections::BTreeSet::new();
+            for arg in parser.get_arguments() {
+                if let Some(flags) = arg.get_long_and_visible_aliases() {
+                    for flag in flags {
+                        assert!(names.insert(flag), "{command} duplicates --{flag}");
+                    }
+                }
+            }
+            parser.debug_assert();
             surfaces.insert(op.surface.clone());
             assert!(routes.insert((op.surface, op.method, op.path, op.operation)));
         }
