@@ -2311,3 +2311,109 @@ fn deletion_plans_never_allow_cascading_flags() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("--delete-subtasks"));
     }
 }
+
+#[test]
+fn local_queries_and_filter_ids_are_offline_and_replace_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        "[issue.queries]\nmine='project = A'\nshared='project = B'",
+    )
+    .unwrap();
+    std::fs::write(root.join(".jira.toml"), "project='OPS'\n[issue]\njql='project = OTHER'\n[issue.queries]\nmine='project = C OR project = D'").unwrap();
+    let run = |args: &[&str]| {
+        cli()
+            .current_dir(root)
+            .env("JIRA_CONFIG_DIR", root)
+            .args(["issue", "list", "--print-jql", "--offline"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (args, expected) in [
+        (
+            vec!["--query", "mine", "--unresolved"],
+            "(project = C OR project = D) AND resolution IS EMPTY",
+        ),
+        (vec!["--query", "shared"], "project = B"),
+        (vec!["--filter", "123"], "filter = 123"),
+        (vec!["-q", "project = X"], "project = X"),
+    ] {
+        let r = run(&args);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        assert_eq!(String::from_utf8(r.stdout).unwrap().trim(), expected);
+    }
+    for args in [
+        vec!["--query", "missing"],
+        vec!["--query", "mine", "--no-config"],
+        vec!["--query", "mine", "--filter", "123"],
+        vec!["--filter", "123", "-q", "x"],
+        vec!["--query", "mine", "-q", "x"],
+        vec!["--filter", "mine"],
+        vec!["--filter", "0"],
+    ] {
+        let r = run(&args);
+        assert!(!r.status.success() && r.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn named_filters_resolve_exact_matches_across_pages_before_selecting_an_id() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for (request, payload) in [
+            (
+                "GET /rest/api/3/filter/search?filterName=Mine&startAt=0",
+                json!({"values":[{"name":"Mine","id":"22"}],"startAt":0,"maxResults":1,"total":2,"isLast":false}),
+            ),
+            (
+                "GET /rest/api/3/filter/search?filterName=Mine&startAt=1",
+                json!({"values":[{"name":"Mine","id":"11"}],"startAt":1,"maxResults":1,"total":2,"isLast":true}),
+            ),
+            (
+                "GET /rest/api/3/filter/search?filterName=Mine",
+                json!({"values":[{"name":"Mine too","id":"22"},{"name":"Mine","id":"11"}],"startAt":0,"maxResults":2,"total":2,"isLast":true}),
+            ),
+            (
+                "GET /rest/api/2/filter/favourite ",
+                json!([{"name":"Mine","id":"13"}]),
+            ),
+            ("GET /rest/api/2/filter/favourite ", json!([])),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_request(&socket, request);
+            let payload = payload.to_string();
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+        }
+    });
+    let run = |deployment, code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_TYPE", deployment)
+                .args([
+                    "--no-config",
+                    "issue",
+                    "list",
+                    "--filter",
+                    "Mine",
+                    "--open",
+                    "--dry-run",
+                ]),
+            code,
+        )
+    };
+    let error = run("cloud", 2).to_string();
+    assert!(error.contains("11") && error.contains("22"), "{error}");
+    for (deployment, id) in [("cloud", 11), ("dc", 13)] {
+        assert_eq!(
+            run(deployment, 0)["url"],
+            format!("{host}/issues/?jql=filter+%3D+{id}")
+        );
+    }
+    assert!(run("dc", 2).to_string().contains("favourite"));
+    server.join().unwrap();
+}

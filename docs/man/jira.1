@@ -64,6 +64,15 @@ Write JSON without indentation.
 Create a profile, manage credentials, inspect settings or check the connection.
 .It Cm issue
 List, view, create, edit, assign, transition, move or delete issues.
+For list, select one of
+.Fl Fl query Ar local-name ,
+.Fl Fl filter Ar id-or-name
+or
+.Fl Fl jql Ar expression .
+Define local queries in [issue.queries].
+Filter names require an online lookup and an exact match.
+Data Center checks favourites only.
+Use a numeric filter ID to resolve duplicate names or preview JQL offline.
 Use
 .Fl Fl open
 with view or list to open an issue or search in the browser.

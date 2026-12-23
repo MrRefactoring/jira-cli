@@ -57,6 +57,9 @@ project = "DEMO"
 default_type = "Task"
 fields = ["@default"]
 
+[issue.queries]
+mine = "assignee = currentUser()"
+
 [fields.aliases]
 points = "customfield_10016"
 
@@ -76,6 +79,19 @@ jira bugs --limit 10 --fields @sprint
 jira show DEMO-1 --fields @detailed --exclude-fields description
 jira issue list --fields @minimal --add-fields priority
 ```
+
+## Reuse a search
+
+Define local queries in `[issue.queries]` in `config.toml` or `.jira.toml`. A project query overrides a user query with the same name. Choose one source per search. Each replaces the default JQL and default project. Add `--project` to restrict the search explicitly.
+
+```sh
+jira issue list --query mine --unresolved --print-jql
+jira issue list --filter 12345 --project OPS
+jira issue list --filter "My issues" --open
+jira issue list -q 'project = OPS ORDER BY updated DESC'
+```
+
+A numeric filter ID produces `filter = 12345` without a lookup. A name requires a Jira request even with `--print-jql` or `--dry-run`. Cloud checks all search pages for an exact, case-sensitive match. Data Center checks favourites only. If several IDs match, choose one in the terminal or pass `--filter ID` in scripts. For an offline preview, use `--offline --print-jql` with a local query, an ID or raw JQL.
 
 ## Filter and format issues
 

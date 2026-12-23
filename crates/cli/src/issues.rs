@@ -15,6 +15,7 @@ mod editor;
 mod movement;
 mod planned;
 mod prompts;
+mod queries;
 mod templates;
 mod text;
 mod transition_plan;
@@ -199,6 +200,14 @@ pub struct List {
     )]
     open: bool,
     text: Option<String>,
+    #[arg(long, help = "Use a local JQL query from [issue.queries]", conflicts_with_all = ["jql", "filter"])]
+    query: Option<String>,
+    #[arg(
+        long,
+        help = "Use a Jira filter ID or exact name (DC favourites only by name)",
+        conflicts_with = "jql"
+    )]
+    filter: Option<String>,
     #[arg(long, short = 'q')]
     jql: Option<String>,
     #[arg(long)]
@@ -230,9 +239,8 @@ pub struct List {
 }
 
 impl List {
-    fn query(&self, default: Option<&String>, default_jql: Option<&String>) -> Result<String> {
+    fn query(&self, default: Option<&String>, jql: Option<&String>) -> Result<String> {
         let mut clauses = Vec::new();
-        let jql = self.jql.as_ref().or(default_jql);
         let project = self
             .project
             .as_ref()
@@ -584,7 +592,8 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             api::send(&c, &req, cli.dry_run, false, cli.compact).await
         }
         Action::List(args) => {
-            let jql = args.query(p.default_project.as_ref(), cli.project.issue.jql.as_ref())?;
+            let source = args.source(cli, &p, offline).await?;
+            let jql = args.query(p.default_project.as_ref(), source.as_ref())?;
             if args.open {
                 return web::search(cli, &p, &jql);
             }

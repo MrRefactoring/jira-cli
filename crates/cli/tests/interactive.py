@@ -25,6 +25,11 @@ class Jira(BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append(self.path)
         url = urlsplit(self.path)
+        if url.path.endswith(("/filter/search", "/filter/favourite")):
+            matches = [{"name": "Mine", "id": "22"}, {"name": "Mine", "id": "11"}]
+            self.reply({"values": matches, "startAt": 0, "total": 2, "maxResults": 2,
+                        "isLast": True} if cloud else matches)
+            return
         if url.path == base:
             key = "issueTypes" if cloud else "values"
             self.reply({key: [{"name": "Bug", "id": "42"}], "total": 1})
@@ -48,13 +53,13 @@ class Jira(BaseHTTPRequestHandler):
         self.reply({"key": "OPS-1"})
 
 
-def run(args, answers="", code=0, **extra):
+def run(args, answers="", code=0, action="create", **extra):
     requests.clear()
     submitted.clear()
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
-            [binary, "issue", "create", *args], cwd=directory, env={**env, **extra},
+            [binary, "issue", action, *args], cwd=directory, env={**env, **extra},
             stdin=slave, stdout=slave, stderr=slave
         ) as process:
             os.write(master, answers.encode())
@@ -82,6 +87,9 @@ with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Ji
         base = f"/rest/api/{version}/issue/createmeta/OPS/issuetypes"
         env = dict(JIRA_HOST=f"http://127.0.0.1:{server.server_port}",
                    JIRA_CONFIG_DIR=directory, JIRA_TYPE="cloud" if cloud else "dc")
+        output = run(["--filter", "Mine", "--print-jql"], "2\n", action="list")
+        assert "1. 11" in output and "2. 22" in output and "filter = 22" in output, output
+        assert len(requests) == 1 and not submitted
         output = run(["--yes"], "OPS\n1\n5\n2\nDemo\n")
         assert "Points" in output and "West" in output
         assert submitted == [{"fields": {

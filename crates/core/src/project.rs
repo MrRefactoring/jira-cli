@@ -24,6 +24,8 @@ pub struct IssueTemplate {
 #[serde(default, deny_unknown_fields)]
 pub struct Issue {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub queries: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub templates: BTreeMap<String, IssueTemplate>,
     pub default_type: Option<String>,
     pub fields: Option<Vec<String>>,
@@ -90,6 +92,7 @@ impl Project {
         })?;
         self.project = local.project.or(self.project.take());
         self.profile = local.profile.or(self.profile.take());
+        self.issue.queries.extend(local.issue.queries);
         self.issue.templates.extend(local.issue.templates);
         self.issue.fields = local.issue.fields.or(self.issue.fields.take());
         self.issue.default_type = local.issue.default_type.or(self.issue.default_type.take());

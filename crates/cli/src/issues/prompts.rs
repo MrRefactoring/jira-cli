@@ -14,7 +14,7 @@ fn ask(label: &str) -> Result<String> {
     std::io::stderr().flush()?;
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line)? == 0 || line.trim().is_empty() {
-        return Err("Input cancelled. No issue created".into());
+        return Err("Input cancelled".into());
     }
     Ok(line.trim().to_owned())
 }
@@ -27,7 +27,11 @@ fn display(value: &Value) -> &str {
         .unwrap_or("Unnamed value")
 }
 
-fn choose<'a>(label: &str, values: &'a [Value], multiple: bool) -> Result<Vec<&'a Value>> {
+pub(super) fn choose<'a>(
+    label: &str,
+    values: &'a [Value],
+    multiple: bool,
+) -> Result<Vec<&'a Value>> {
     if values.is_empty() {
         return Err("No available choices in Jira".into());
     }
