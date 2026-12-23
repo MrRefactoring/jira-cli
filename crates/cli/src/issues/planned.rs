@@ -1,4 +1,4 @@
-use super::bulk;
+use super::{bulk, edit_plan};
 use crate::{Cli, Failure, Profile, Result, emit};
 use clap::Args;
 use jira::cloud::{
@@ -13,16 +13,21 @@ use jira_rs_cli_core::{guard, plans::Plans};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub enum Operation<'a> {
+    Assign(Option<&'a str>),
+    Edit(&'a Value),
+}
+
 #[derive(Args)]
 #[group(skip)]
 pub struct Options {
-    #[arg(long,conflicts_with_all=["key","from_branch"],help="Save an assignment plan for the matching IDs. Requires --limit or --all")]
+    #[arg(long,conflicts_with_all=["key","from_branch"],help="Save a plan for the matching IDs. Requires --limit or --all")]
     pub jql: Option<String>,
     #[arg(long, requires = "jql", conflicts_with = "all")]
     limit: Option<std::num::NonZeroUsize>,
     #[arg(long, requires = "jql")]
     all: bool,
-    #[arg(long,conflicts_with_all=["key","from_branch","jql","user"],help="Apply or resume a saved assignment plan")]
+    #[arg(long,conflicts_with_all=["key","from_branch","jql"],help="Apply or resume a saved plan")]
     pub apply_plan: Option<String>,
 }
 
@@ -49,46 +54,70 @@ async fn remaining(
     cloud: &CloudClient,
     dc: Option<&ServerClient>,
     ids: &[String],
-    user: &str,
+    changes: &Value,
 ) -> Result<Vec<String>> {
+    let names = if changes.get("payload").is_some() {
+        edit_plan::names(&changes["payload"])
+    } else {
+        vec!["assignee".to_owned()]
+    };
     let rows = if let Some(server) = dc {
         vec![
             server
                 .issues()
                 .get_issue(ids[0].clone())
-                .fields(["assignee"])
+                .fields(names)
+                .send_raw()
+                .await?,
+        ]
+    } else if ids.len() == 1 && changes["strategy"] == "sequential" {
+        vec![
+            cloud
+                .issues()
+                .get_issue(ids[0].clone())
+                .fields(names)
                 .send_raw()
                 .await?,
         ]
     } else {
-        let mut result = cloud
-            .issues()
-            .bulk_fetch_issues(BulkFetchIssueRequest {
-                fields: Some(vec!["assignee".into()]),
-                issue_ids_or_keys: ids.to_vec(),
-                ..Default::default()
-            })
-            .send_raw()
-            .await?;
-        let Value::Array(rows) = result["issues"].take() else {
-            return Err("Missing assignment verification results".into());
+        let mut rows = Vec::with_capacity(ids.len());
+        let size = if names
+            .iter()
+            .any(|id| matches!(id.as_str(), "labels" | "components"))
+        {
+            100
+        } else {
+            1000
         };
+        for batch in ids.chunks(size) {
+            let mut result = cloud
+                .issues()
+                .bulk_fetch_issues(BulkFetchIssueRequest {
+                    fields: Some(names.clone()),
+                    issue_ids_or_keys: batch.to_vec(),
+                    ..Default::default()
+                })
+                .send_raw()
+                .await?;
+            let Value::Array(page) = result["issues"].take() else {
+                return Err("Missing verification results".into());
+            };
+            rows.extend(page);
+        }
         rows
     };
     let mut verified = BTreeMap::new();
     let attr = if dc.is_some() { "name" } else { "accountId" };
-    let incomplete = || {
-        Failure(
-            6,
-            "CONFLICT",
-            "Cannot verify assignees for all planned IDs".into(),
-        )
-    };
+    let incomplete = || Failure(6, "CONFLICT", "Cannot verify all planned IDs".into());
     for row in &rows {
         let id = row["id"].as_str().ok_or_else(incomplete)?;
-        let assignee = row["fields"].get("assignee").ok_or_else(incomplete)?;
-        let matches =
-            !assignee.is_null() && assignee[attr].as_str().ok_or_else(incomplete)? == user;
+        let matches = if let Some(body) = changes.get("payload") {
+            edit_plan::matches(&row["fields"], body)?
+        } else {
+            let assignee = row["fields"].get("assignee").ok_or_else(incomplete)?;
+            !assignee.is_null()
+                && assignee[attr].as_str().ok_or_else(incomplete)? == changes["assignee"]
+        };
         if verified.insert(id, matches).is_some() {
             return Err(incomplete().into());
         }
@@ -106,9 +135,18 @@ async fn remaining(
 }
 
 impl Options {
-    pub async fn run(&self, cli: &Cli, p: &Profile, user: Option<&str>) -> Result<()> {
+    pub async fn run(&self, cli: &Cli, p: &Profile, operation: Operation<'_>) -> Result<()> {
+        let op = match operation {
+            Operation::Assign(_) => "assign",
+            Operation::Edit(body) => {
+                if self.jql.is_some() {
+                    edit_plan::validate(body)?;
+                }
+                "edit"
+            }
+        };
         if cli.offline || p.host == "https://example.invalid" {
-            return Err("Assignment plans require an online Jira profile".into());
+            return Err("Issue plans require an online Jira profile".into());
         }
         if self.jql.is_some() {
             if self.limit.is_none() && !self.all {
@@ -141,14 +179,9 @@ impl Options {
         };
         let scope = json!([p.host, p.profile, p.deployment, identity]).to_string();
         let cloud = CloudClient::new(client.clone());
-        let server = dc.then(|| ServerClient::new(client));
+        let server = dc.then(|| ServerClient::new(client.clone()));
         let db = Plans::open()?;
         if let Some(jql) = &self.jql {
-            let user = match user {
-                Some("@me") => account,
-                Some(name) if !name.trim().is_empty() && name != "-1" => name,
-                _ => return Err("Specify a fixed account ID or username".into()),
-            };
             let ids = bulk::ids(
                 &cloud,
                 server.as_ref(),
@@ -156,11 +189,21 @@ impl Options {
                 self.limit.map_or(usize::MAX, |n| n.get()),
             )
             .await?;
-            let changes = json!({"assignee":user});
+            let changes = match operation {
+                Operation::Assign(user) => {
+                    let name = match user {
+                        Some("@me") => account,
+                        Some(name) if !name.trim().is_empty() && name != "-1" => name,
+                        _ => return Err("Specify a fixed account ID or username".into()),
+                    };
+                    json!({"assignee":name})
+                }
+                Operation::Edit(body) => edit_plan::prepare(&cloud, dc, &ids, body).await?,
+            };
             let id = if cli.dry_run {
                 None
             } else {
-                Some(db.save(&scope, "assign", &ids, &changes)?)
+                Some(db.save(&scope, op, &ids, &changes)?)
             };
             return emit(
                 &json!({"planId":id,"count":ids.len(),"issueIds":ids,"changes":changes}),
@@ -168,7 +211,7 @@ impl Options {
             );
         }
         let id = self.apply_plan.as_deref().ok_or("Missing plan ID")?;
-        let mut plan = db.get(&scope, "assign", id)?;
+        let mut plan = db.get(&scope, op, id)?;
         if plan.status == "complete" {
             return emit(
                 &json!({"planId":id,"status":plan.status,"done":plan.done}),
@@ -183,10 +226,13 @@ impl Options {
             )
             .into());
         }
-        let changes = plan.changes.as_ref().ok_or("Missing assignment changes")?;
-        let user = changes["assignee"]
-            .as_str()
-            .ok_or("Missing planned assignee")?;
+        let changes = plan.changes.as_ref().ok_or("Missing planned changes")?;
+        let edit = changes.get("payload");
+        if edit.is_some() != (op == "edit") {
+            return Err("Unexpected plan payload".into());
+        }
+        let user = changes["assignee"].as_str();
+        let sequential = dc || changes["strategy"] == "sequential";
         if cli.dry_run {
             return emit(
                 &json!({"planId":id,"issueIds":plan.ids,"changes":changes,"done":plan.done,"status":plan.status,"taskId":plan.task}),
@@ -194,12 +240,12 @@ impl Options {
             );
         }
         while plan.done < plan.ids.len() {
-            let end = (plan.done + if dc { 1 } else { 1000 }).min(plan.ids.len());
+            let end = (plan.done + if sequential { 1 } else { 1000 }).min(plan.ids.len());
             let batch = &plan.ids[plan.done..end];
             let uncertain = plan.status == "submitting";
             if uncertain || (plan.status == "ready" && changes["recheck"] == true) {
                 let _lock = db.submission_lock()?;
-                let mut rest = remaining(&cloud, server.as_ref(), batch, user).await?;
+                let mut rest = remaining(&cloud, server.as_ref(), batch, changes).await?;
                 if rest.is_empty() {
                     if !uncertain {
                         db.claim(id, plan.done)?;
@@ -213,30 +259,62 @@ impl Options {
                     rest.extend_from_slice(&plan.ids[end..]);
                     let next = db.reconcile(id, &plan, &rest)?;
                     return emit(
-                        &json!({"status":"confirmation_required","previousPlanId":id,"planId":next,"issueIds":rest,"count":rest.len(),"changes":{"assignee":user}}),
+                        &json!({"status":"confirmation_required","previousPlanId":id,"planId":next,"issueIds":rest,"count":rest.len(),"changes":changes}),
                         cli.compact,
                     );
                 }
             }
-            if let Some(server) = &server {
+            if sequential {
+                let issue = &batch[0];
+                let request = if let Some(body) = edit {
+                    let mut request = if let Some(server) = &server {
+                        server
+                            .issues()
+                            .edit_issue(issue, Default::default())
+                            .config()?
+                    } else {
+                        cloud
+                            .issues()
+                            .edit_issue(issue, Default::default())
+                            .config()?
+                    };
+                    request.body = Some(jira::core::Body::Json(body.clone()));
+                    request
+                } else {
+                    let assignee = User {
+                        name: Some(user.ok_or("Missing planned assignee")?.into()),
+                        ..Default::default()
+                    };
+                    server
+                        .as_ref()
+                        .ok_or("Missing DC client")?
+                        .issues()
+                        .assign_issue(issue, assignee)
+                        .config()?
+                };
                 let _lock = db.submission_lock()?;
                 db.claim(id, plan.done)?;
-                let issue = &batch[0];
-                let assignee = User {
-                    name: Some(user.into()),
-                    ..Default::default()
-                };
-                server.issues().assign_issue(issue,assignee).send_raw().await.map_err(|e|{
-                    let reason=Failure::classify(&e).1;
-                    let message=format!("Plan {id} stopped at {issue} ({reason}). Resume with --apply-plan {id} --yes to verify the assignee.");
-                    Failure(10,"PARTIAL_FAILURE",message)
-                })?;
+                if let Err(e) = client.send_raw(&request).await {
+                    let reason = Failure::classify(&e).1;
+                    let message = format!(
+                        "Plan {id} stopped at {issue} ({reason}). Resume with --apply-plan {id} --yes to verify the result."
+                    );
+                    return Err(Failure(10, "PARTIAL_FAILURE", message).into());
+                }
                 db.finish_verified(id, plan.done, end)?;
             } else {
-                bulk::submit_batch(&db, &cloud, id, &plan, end, "ASSIGN_FAILED", || async {
+                let (body, failure) = if edit.is_some() {
+                    (edit_plan::request(changes, batch)?, "EDIT_FAILED")
+                } else {
+                    (
+                        payload(batch, user.ok_or("Missing planned assignee")?),
+                        "ASSIGN_FAILED",
+                    )
+                };
+                bulk::submit_batch(&db, &cloud, id, &plan, end, failure, || async {
                     cloud
                         .issue_bulk_operations()
-                        .submit_bulk_edit(payload(batch, user))
+                        .submit_bulk_edit(body)
                         .send_raw()
                         .await
                 })

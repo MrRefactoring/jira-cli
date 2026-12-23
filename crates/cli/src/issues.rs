@@ -8,10 +8,11 @@ use std::io::Write;
 use std::num::NonZeroU32;
 
 mod assets;
-mod assignment;
 mod bulk;
+mod edit_plan;
 mod editor;
 mod movement;
+mod planned;
 mod prompts;
 mod templates;
 mod text;
@@ -111,11 +112,12 @@ pub enum Action {
         #[arg(
             long,
             required_unless_present = "apply_plan",
+            conflicts_with = "apply_plan",
             value_name = "ACCOUNT_ID_OR_USERNAME"
         )]
         user: Option<String>,
         #[command(flatten)]
-        plan: assignment::Options,
+        plan: planned::Options,
     },
     #[command(about = "Delete an issue and optionally its subtasks")]
     Delete {
@@ -130,6 +132,8 @@ pub enum Action {
     Start(crate::git::Switch),
     #[command(about = "Update an issue with fields or a JSON document")]
     Edit {
+        #[command(flatten)]
+        plan: planned::Options,
         #[command(flatten)]
         target: crate::git::Target,
         #[command(flatten)]
@@ -480,7 +484,8 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             emit(&upload.send(&p, &key).await?, cli.compact)
         }
         Action::Assign { plan, user, .. } if plan.jql.is_some() || plan.apply_plan.is_some() => {
-            plan.run(cli, &p, user.as_deref()).await
+            plan.run(cli, &p, planned::Operation::Assign(user.as_deref()))
+                .await
         }
         Action::Transitions(target)
         | Action::Transition { target, .. }
@@ -646,18 +651,49 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             emit(&normalize(c.send_raw(&req).await?, *flat, cli), cli.compact)
         }
         Action::Create { change, .. } | Action::Edit { change, .. } => {
+            let plan = match action {
+                Action::Edit { plan, .. } if plan.jql.is_some() || plan.apply_plan.is_some() => {
+                    Some(plan)
+                }
+                _ => None,
+            };
+            if let Some(plan) = plan {
+                if change.editor
+                    || !change.files.paths.is_empty()
+                    || change.files.stdin_name.is_some()
+                {
+                    return Err("Editor and attachments require a single issue".into());
+                }
+                if plan.apply_plan.is_some() {
+                    if change.input.is_some()
+                        || change.summary.is_some()
+                        || change.project.is_some()
+                        || change.kind.is_some()
+                        || change.priority.is_some()
+                        || !change.updates.is_empty()
+                    {
+                        return Err("Do not supply new changes with --apply-plan".into());
+                    }
+                    return plan
+                        .run(cli, &p, planned::Operation::Edit(&Value::Null))
+                        .await;
+                }
+            }
             let issue_key = match action {
+                Action::Edit { .. } if plan.is_some() => None,
                 Action::Edit { target, .. } => Some(target.resolve(cli, true)?),
                 _ => None,
             };
-            let edit = issue_key.is_some();
+            let edit = matches!(action, Action::Edit { .. });
             let cmd = format!(
                 "{} issues {}",
                 p.deployment,
                 if edit { "update" } else { "create" }
             );
             let op = generated::find(&cmd)?;
-            guard(p.read_only, &op.method, cli.yes, cli.dry_run)?;
+            if plan.is_none() {
+                guard(p.read_only, &op.method, cli.yes, cli.dry_run)?;
+            }
             if change.editor
                 && matches!(
                     action,
@@ -728,6 +764,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 .updates
                 .apply(cli, &p, issue_key.as_deref(), &mut payload)
                 .await?;
+            if let Some(plan) = plan {
+                return plan.run(cli, &p, planned::Operation::Edit(&payload)).await;
+            }
             if let Action::Create {
                 template,
                 variables,

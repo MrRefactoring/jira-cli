@@ -45,6 +45,17 @@ Use `--from-branch` only if the user selected the branch as the source of the ke
 The command `jira issue start` includes the issue summary in the branch name by default.
 Use `--branch` to specify a name without the summary.
 
+## Edit issues from a query
+
+Use `jira issue edit --jql JQL --limit N` with the changes to save a plan.
+Check the issue IDs, changes, strategy and reason.
+Data Center updates one issue at a time.
+Cloud uses the same method if a field cannot use Bulk Edit.
+Review the plan with `jira issue edit --apply-plan ID --dry-run`.
+Use `--yes` only for an approved plan ID.
+If the command stops, use the same plan ID to check progress.
+Get approval for each replacement plan.
+
 ## Assign issues from a query
 
 Use `jira issue assign --jql JQL --user USER --limit N` to save a plan.

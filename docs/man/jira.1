@@ -125,7 +125,7 @@ Use an explicit key or
 .Fl Fl from-branch
 for changes.
 .It Cm plan
-Inspect saved assignment and move plans.
+Inspect saved edit, assignment and move plans.
 A plan expires after 24 hours.
 Use
 .Cm issue move Fl Fl apply-plan Ar ID Fl Fl dry-run
@@ -133,6 +133,9 @@ to review a move plan.
 Use
 .Cm issue assign Fl Fl apply-plan Ar ID Fl Fl dry-run
 to review an assignment plan.
+For edits, check the strategy and reason with
+.Cm issue edit Fl Fl apply-plan Ar ID Fl Fl dry-run
+before approval.
 If recovery returns a replacement ID, confirm the new plan separately.
 .It Cm field , cache
 Inspect Jira fields and manage cached metadata.

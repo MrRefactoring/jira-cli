@@ -261,6 +261,20 @@ Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/
 
 The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
 
+### Edit issues by JQL
+
+```sh
+jira issue edit --jql 'project = QA ORDER BY key' --limit 25 --priority High --add labels=triage
+jira issue edit --apply-plan PLAN_ID --dry-run
+jira issue edit --apply-plan PLAN_ID --yes
+```
+
+The first command saves the exact IDs and changes for 24 hours. Replace `PLAN_ID` with the returned ID. Use `--all` instead of `--limit` to include all matches. A preview with `--jql --dry-run` does not save a plan. Check `changes.strategy`, `changes.reason` and `changes.payload` before approval.
+
+Cloud checks [Bulk Edit](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-bulk-operations/) metadata for supported mappings. These include summary, priority, issue type, assignee, reporter, labels and components. The CLI uses `bulk` only if all changes can use the same mapping for all selected IDs. Other fields, unavailable options and mixed collection operations select `sequential` for the whole plan. Data Center always uses `sequential`. A failed metadata request stops planning. The CLI never switches strategy after submission.
+
+Use field flags or a JSON document with `fields` and `update` operations (`set`, `add`, `remove`). The editor and read-modify-write require a single issue. Plans exclude attachments, comments, worklogs and issue links. Do not pass changes again with `--apply-plan`. The CLI stops on error. To resume, use the same plan ID. The CLI checks a known Cloud task or reads the affected fields before continuing an interrupted write. If Jira omits a required field, recovery stops. If the result is uncertain, review the remaining IDs and confirm the replacement plan separately.
+
 ### Assign issues by JQL
 
 ```sh

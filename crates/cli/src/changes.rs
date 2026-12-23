@@ -56,6 +56,19 @@ fn convert(key: &str, text: &str, kind: Option<&str>) -> Result<Value> {
 }
 
 impl Updates {
+    pub fn is_empty(&self) -> bool {
+        !self.read_modify_write
+            && [
+                &self.fields,
+                &self.exact,
+                &self.add,
+                &self.remove,
+                &self.clear,
+            ]
+            .iter()
+            .all(|v| v.is_empty())
+    }
+
     pub async fn apply(
         &self,
         cli: &Cli,

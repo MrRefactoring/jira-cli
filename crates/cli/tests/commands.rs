@@ -1789,3 +1789,187 @@ fn cloud_assignment_submits_only_frozen_ids_and_checks_the_task() {
     assert_eq!(run(&apply, 0)["done"], 2);
     server.join().unwrap();
 }
+
+#[test]
+fn cloud_edit_freezes_bulk_options_and_uses_one_strategy_for_all_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/3/myself ";
+        let actor = json!({"accountId":"actor"});
+        let search = "GET /rest/api/3/search/jql?";
+        let ids = json!({"issues":[{"id":"11"},{"id":"12"}],"isLast":true});
+        let meta = "GET /rest/api/3/bulk/issues/fields?";
+        let submit = "POST /rest/api/3/bulk/issues/fields ";
+        let labels = json!({"id":"labels","multiSelectFieldOptions":["ADD"]});
+        let options = json!({"id":"priority","fieldOptions":[{"priority":"High","id":"7"}]});
+        for (request, data) in [
+            (me, actor.clone()),
+            (search, ids.clone()),
+            (meta, json!({"fields":[labels],"startingAfter":"next"})),
+            (meta, json!({"fields":[options]})),
+            (me, actor.clone()),
+            (submit, json!({"taskId":"22"})),
+            (
+                "GET /rest/api/3/bulk/queue/22 ",
+                json!({"status":"COMPLETE","processedAccessibleIssues":[11,12]}),
+            ),
+            (me, actor.clone()),
+            (search, ids),
+            (
+                meta,
+                json!({"fields":[options,{"id":"labels","multiSelectFieldOptions":["REMOVE"]}]}),
+            ),
+            (me, actor.clone()),
+            (me, actor.clone()),
+            ("PUT /rest/api/3/issue/11 ", Value::Null),
+            (me, actor),
+            (
+                "GET /rest/api/3/issue/11?",
+                json!({"id":"11","fields":{"priority":{"id":"7","name":"High"},"labels":["other","triage"]}}),
+            ),
+            ("PUT /rest/api/3/issue/12 ", json!({})),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request == submit {
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(parsed["selectedIssueIdsOrKeys"], json!(["11", "12"]));
+                assert_eq!(
+                    parsed["editedFieldsInput"],
+                    json!({"priority":{"priorityId":"7"},"labelsFields":[{"fieldId":"labels","bulkEditMultiSelectFieldOption":"ADD","labels":[{"name":"triage"}]}]})
+                );
+            }
+            if request.starts_with("PUT") {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"fields":{"priority":{"name":"High"}},"update":{"labels":[{"add":"triage"}]}})
+                );
+            }
+            if data.is_null() {
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["issue", "edit"])
+                .args(args),
+            code,
+        )
+    };
+    let args = [
+        "--jql",
+        "project = QA",
+        "--all",
+        "--priority",
+        "High",
+        "--add",
+        "labels=triage",
+    ];
+    let plan = run(&args, 0);
+    assert_eq!(plan["changes"]["strategy"], "bulk");
+    let id = plan["planId"].as_str().unwrap();
+    run(&["--apply-plan", id, "--yes", "--summary", "changed"], 2);
+    run(&["--apply-plan", id], 13);
+    assert_eq!(run(&["--apply-plan", id, "--yes"], 0)["done"], 2);
+    let plan = run(&args, 0);
+    assert_eq!(plan["changes"]["strategy"], "sequential");
+    assert!(
+        plan["changes"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("labels")
+    );
+    let id = plan["planId"].as_str().unwrap();
+    assert_eq!(
+        run(&["--apply-plan", id, "--dry-run"], 0)["changes"],
+        plan["changes"]
+    );
+    let apply = ["--apply-plan", id, "--yes"];
+    run(&apply, 10);
+    assert_eq!(run(&apply, 0)["done"], 2);
+    server.join().unwrap();
+}
+
+#[test]
+fn dc_issue_edit_preserves_exact_input_and_requires_new_approval_on_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/2/myself ";
+        let actor = json!({"name":"actor"});
+        let put = "PUT /rest/api/2/issue/55 ";
+        for (request, data) in [
+            (me, actor.clone()),
+            (
+                "GET /rest/api/2/search?",
+                json!({"issues":[{"id":"55"}],"startAt":0,"total":1,"maxResults":100}),
+            ),
+            (me, actor.clone()),
+            (put, Value::Null),
+            (me, actor),
+            (
+                "GET /rest/api/2/issue/55?",
+                json!({"id":"55","fields":{"summary":"Old","customfield_10":2}}),
+            ),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request == put {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"fields":{"summary":"New","customfield_10":3}})
+                );
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_TYPE", "dc")
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .current_dir(dir.path())
+                .args(["issue", "edit"])
+                .args(args),
+            code,
+        )
+    };
+    std::fs::write(
+        dir.path().join("edit.json"),
+        r#"{"fields":{"customfield_10":3}}"#,
+    )
+    .unwrap();
+    let plan = run(
+        &[
+            "--jql",
+            "project = QA",
+            "--limit",
+            "1",
+            "--summary",
+            "New",
+            "--input",
+            "edit.json",
+        ],
+        0,
+    );
+    assert_eq!(plan["changes"]["strategy"], "sequential");
+    std::fs::remove_file(dir.path().join("edit.json")).unwrap();
+    let id = plan["planId"].as_str().unwrap();
+    let apply = ["--apply-plan", id, "--yes"];
+    run(&apply, 10);
+    let replacement = run(&apply, 0);
+    assert_eq!(replacement["status"], "confirmation_required");
+    assert_ne!(replacement["planId"], id);
+    assert_eq!(replacement["issueIds"], json!(["55"]));
+    server.join().unwrap();
+}
