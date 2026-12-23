@@ -148,7 +148,7 @@ impl Move {
         if let Some(jql) = &self.jql {
             let target = self.destination()?;
             let limit = self.limit.map_or(usize::MAX, |n| n.get());
-            let ids = bulk::ids(&cloud, None, jql, limit).await?;
+            let (ids, _) = bulk::targets(&cloud, None, jql, limit).await?;
             let changes = json!({"target":target});
             let id = if cli.dry_run {
                 None

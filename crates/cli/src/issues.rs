@@ -16,6 +16,7 @@ mod planned;
 mod prompts;
 mod templates;
 mod text;
+mod transition_plan;
 mod uploads;
 mod web;
 #[derive(Subcommand)]
@@ -98,12 +99,21 @@ pub enum Action {
     },
     #[command(about = "List available workflow transitions")]
     Transitions(crate::git::Target),
-    #[command(about = "Apply a workflow transition by ID")]
+    #[command(about = "Apply a transition by ID or destination status")]
     Transition {
         #[command(flatten)]
         target: crate::git::Target,
-        #[arg(long)]
-        id: std::num::NonZeroU64,
+        #[command(flatten)]
+        plan: planned::Options,
+        #[arg(long,required_unless_present_any=["to","apply_plan"],conflicts_with_all=["to","apply_plan"])]
+        id: Option<std::num::NonZeroU64>,
+        #[arg(
+            long,
+            value_name = "STATUS",
+            conflicts_with = "apply_plan",
+            help = "Select a unique transition by destination status name"
+        )]
+        to: Option<String>,
     },
     #[command(about = "Assign an issue by Cloud account ID or Data Center username")]
     Assign {
@@ -487,6 +497,12 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             plan.run(cli, &p, planned::Operation::Assign(user.as_deref()))
                 .await
         }
+        Action::Transition { plan, id, to, .. }
+            if plan.jql.is_some() || plan.apply_plan.is_some() =>
+        {
+            plan.run(cli, &p, planned::Operation::Transition(*id, to.as_deref()))
+                .await
+        }
         Action::Transitions(target)
         | Action::Transition { target, .. }
         | Action::Assign { target, .. }
@@ -511,8 +527,23 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 cli.dry_run,
             )?;
             let c = client()?;
-            let req = if let Action::Transition { id, .. } = action {
-                transition(&c, &p, &key, *id)?
+            let req = if let Action::Transition { id, to, .. } = action {
+                let id = match id {
+                    Some(id) => *id,
+                    None => {
+                        if offline {
+                            return Err("Resolving --to requires an online Jira profile".into());
+                        }
+                        transition_plan::single(
+                            &p.client(&p.deployment)?,
+                            dc,
+                            &key,
+                            to.as_deref().ok_or("Missing destination status")?,
+                        )
+                        .await?
+                    }
+                };
+                transition(&c, &p, &key, id)?
             } else {
                 let mut args = generated::Args::default();
                 args.0.insert("issue-id-or-key".into(), json!(key));

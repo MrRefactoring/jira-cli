@@ -45,6 +45,16 @@ Use `--from-branch` only if the user selected the branch as the source of the ke
 The command `jira issue start` includes the issue summary in the branch name by default.
 Use `--branch` to specify a name without the summary.
 
+## Transition issues from a query
+
+Use `jira issue transition --jql JQL --to STATUS --limit N` to save a plan.
+Use the destination status name with `--to`.
+Use a transition ID with `--id`.
+If the CLI reports an ambiguous transition, stop.
+Check each issue key and transition ID.
+Review the plan with `jira issue transition --apply-plan ID --dry-run`.
+Use `--yes` only with the approved plan ID.
+
 ## Edit issues from a query
 
 Use `jira issue edit --jql JQL --limit N` with the changes to save a plan.

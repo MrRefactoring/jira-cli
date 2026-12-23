@@ -125,7 +125,13 @@ Use an explicit key or
 .Fl Fl from-branch
 for changes.
 .It Cm plan
-Inspect saved edit, assignment and move plans.
+Inspect saved transition, edit, assignment and move plans.
+For transitions, select a destination status with
+.Fl Fl to Ar STATUS
+or a transition with
+.Fl Fl id Ar ID .
+Review a saved plan with
+.Cm issue transition Fl Fl apply-plan Ar ID Fl Fl dry-run .
 A plan expires after 24 hours.
 Use
 .Cm issue move Fl Fl apply-plan Ar ID Fl Fl dry-run

@@ -8,12 +8,12 @@ use jira_rs_cli_core::plans::{Plan, Plans};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-pub(super) async fn ids(
+pub(super) async fn targets(
     cloud: &CloudClient,
     dc: Option<&ServerClient>,
     jql: &str,
     limit: usize,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>)> {
     if jql.trim().is_empty() {
         return Err("Specify a nonempty JQL query".into());
     }
@@ -25,7 +25,7 @@ pub(super) async fn ids(
             .fields(["id"])
             .max_results(100)
             .stream()
-            .map_ok(|row| row.id)
+            .map_ok(|row| (row.id, row.key))
             .boxed()
     } else {
         cloud
@@ -35,27 +35,32 @@ pub(super) async fn ids(
             .fields(["id"])
             .max_results(100)
             .stream()
-            .map_ok(|row| row.id)
+            .map_ok(|row| (row.id, row.key))
             .boxed()
     };
     let mut ids = Vec::new();
+    let mut keys = std::collections::BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     while ids.len() < limit {
         let Some(row) = rows.try_next().await? else {
             break;
         };
+        let (row, key) = row;
         let id = row.ok_or("Missing issue ID")?;
         if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
             return Err("Invalid issue ID".into());
         }
         if seen.insert(id.clone()) {
+            if let Some(key) = key {
+                keys.insert(id.clone(), key);
+            }
             ids.push(id);
         }
     }
     if ids.is_empty() {
         return Err("No issues matched the query".into());
     }
-    Ok(ids)
+    Ok((ids, keys))
 }
 pub(super) fn task_id(response: &Value) -> Result<&str> {
     response["taskId"]

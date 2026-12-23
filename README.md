@@ -261,6 +261,21 @@ Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/
 
 The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
 
+### Transition issues by destination or ID
+
+```sh
+jira issue transition QA-1 --to Done --dry-run
+jira issue transition --jql 'project = QA ORDER BY key' --to Done --limit 25
+jira issue transition --apply-plan PLAN_ID --dry-run
+jira issue transition --apply-plan PLAN_ID --yes
+```
+
+Use `--to` for the destination status name or `--id` for a transition ID. For example, a transition named **Resolve** can lead to **Done**. Name matching ignores case and requires a connection. Use `--all` instead of `--limit` to select all matches.
+
+The CLI saves the issue IDs, transition IDs and destination status IDs for 24 hours. Cloud groups issues by workflow and uses Bulk Transition. Data Center reads the transitions of each issue and applies them sequentially. Different workflows can use different transition IDs to reach the same status. Missing or ambiguous transitions, conflicting destination IDs and required fields without defaults stop planning. Check the reported issue keys before trying again.
+
+Before submission the CLI checks the remaining transitions against the saved IDs. A workflow can still change after this check. Resume an interrupted run with the same plan ID. The CLI polls a known Cloud task or checks the current status before continuing. A matching status confirms the destination only. It cannot prove which action produced it. Review any replacement plan before approving it.
+
 ### Edit issues by JQL
 
 ```sh

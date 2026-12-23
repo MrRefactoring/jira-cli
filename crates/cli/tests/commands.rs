@@ -1973,3 +1973,166 @@ fn dc_issue_edit_preserves_exact_input_and_requires_new_approval_on_mismatch() {
     assert_eq!(replacement["issueIds"], json!(["55"]));
     server.join().unwrap();
 }
+
+#[test]
+fn cloud_transition_plan_freezes_workflows_and_rejects_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/3/myself ";
+        let actor = json!({"accountId":"actor"});
+        let search = "GET /rest/api/3/search/jql?";
+        let targets =
+            json!({"issues":[{"id":"11","key":"A-1"},{"id":"12","key":"B-1"}],"isLast":true});
+        let available = "GET /rest/api/3/bulk/issues/transition?";
+        let submit = "POST /rest/api/3/bulk/issues/transition ";
+        let group = |key: &str, id: u64, status: u64| json!({"issues":[key],"transitions":[{"transitionId":id,"transitionName":"Resolve","to":{"statusId":status,"statusName":"Done"}}]});
+        let first = json!({"availableTransitions":[group("A-1",31,7)],"startingAfter":"page2"});
+        let second = json!({"availableTransitions":[group("B-1",41,7)]});
+        for (request, data) in [
+            (me, actor.clone()),
+            (search, targets.clone()),
+            (
+                available,
+                json!({"availableTransitions":[group("A-1",31,7),group("B-1",31,9)]}),
+            ),
+            (me, actor.clone()),
+            (search, targets),
+            (available, first.clone()),
+            (available, second.clone()),
+            (me, actor.clone()),
+            (
+                available,
+                json!({"availableTransitions":[group("A-1",31,7),group("B-1",44,7)]}),
+            ),
+            (me, actor),
+            (available, first),
+            (available, second),
+            (submit, json!({"taskId":"55"})),
+            (
+                "GET /rest/api/3/bulk/queue/55 ",
+                json!({"status":"COMPLETE","processedAccessibleIssues":[11,12]}),
+            ),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request == submit {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"bulkTransitionInputs":[
+                        {"selectedIssueIdsOrKeys":["11"],"transitionId":"31"},
+                        {"selectedIssueIdsOrKeys":["12"],"transitionId":"41"}
+                    ]})
+                );
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["issue", "transition"])
+                .args(args),
+            code,
+        )
+    };
+    let error = run(&["--jql", "project in (A,B)", "--all", "--id", "31"], 6);
+    let msg = error["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("A-1") && msg.contains("B-1"));
+    let plan = run(&["--jql", "project in (A,B)", "--all", "--to", "done"], 0);
+    assert_eq!(plan["changes"]["transitions"]["12"]["statusId"], "7");
+    let id = plan["planId"].as_str().unwrap();
+    run(&["--apply-plan", id], 13);
+    let apply = ["--apply-plan", id, "--yes"];
+    let conflict = run(&apply, 6);
+    assert!(
+        conflict["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("B-1")
+    );
+    assert_eq!(run(&apply, 0)["done"], 2);
+    server.join().unwrap();
+}
+
+#[test]
+fn dc_transition_checks_every_destination_and_recovers_without_repeating_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/2/myself ";
+        let actor = json!({"name":"tester"});
+        let search = "GET /rest/api/2/search?";
+        let targets = json!({"startAt":0,"maxResults":100,"total":2,"issues":[{"id":"11","key":"QA-1"},{"id":"12","key":"QA-2"}]});
+        let one = "GET /rest/api/2/issue/11/transitions?";
+        let two = "GET /rest/api/2/issue/12/transitions?";
+        let row = json!({"id":"31","name":"Resolve","to":{"id":"7","name":"Done"}});
+        let options = json!({"transitions":[row]});
+        for (request, data) in [
+            (one, options.clone()),
+            (me, actor.clone()),
+            (search, targets.clone()),
+            (one, json!({"transitions":[row,row]})),
+            (
+                two,
+                json!({"transitions":[{"id":"32","fields":{"resolution":{"required":true}},"to":{"name":"Done","id":"7"}}]}),
+            ),
+            (me, actor.clone()),
+            (search, targets),
+            (one, options.clone()),
+            (two, options.clone()),
+            (me, actor.clone()),
+            (one, options.clone()),
+            (two, options.clone()),
+            ("POST /rest/api/2/issue/11/transitions ", Value::Null),
+            (me, actor),
+            (
+                "GET /rest/api/2/issue/11?",
+                json!({"id":"11","fields":{"status":{"id":"7"}}}),
+            ),
+            (two, options),
+            ("POST /rest/api/2/issue/12/transitions ", json!({})),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request.starts_with("POST") {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"transition":{"id":"31"}})
+                );
+            }
+            if data.is_null() {
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_TYPE", "dc")
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["issue", "transition"])
+                .args(args),
+            code,
+        )
+    };
+    assert_eq!(
+        run(&["11", "--to", "Done", "--dry-run"], 0)["body"]["transition"]["id"],
+        "31"
+    );
+    let args = ["--jql", "project = QA", "--all", "--to", "Done"];
+    let errors = run(&args, 6);
+    let message = errors["error"]["message"].as_str().unwrap();
+    assert!(message.contains("QA-1: ambiguous") && message.contains("QA-2: transition requires"));
+    let plan = run(&args, 0);
+    let apply = ["--apply-plan", plan["planId"].as_str().unwrap(), "--yes"];
+    run(&apply, 10);
+    assert_eq!(run(&apply, 0)["done"], 2);
+    server.join().unwrap();
+}

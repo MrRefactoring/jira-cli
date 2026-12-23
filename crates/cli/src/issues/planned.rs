@@ -1,4 +1,4 @@
-use super::{bulk, edit_plan};
+use super::{bulk, edit_plan, transition_plan};
 use crate::{Cli, Failure, Profile, Result, emit};
 use clap::Args;
 use jira::cloud::{
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 pub enum Operation<'a> {
     Assign(Option<&'a str>),
     Edit(&'a Value),
+    Transition(Option<std::num::NonZeroU64>, Option<&'a str>),
 }
 
 #[derive(Args)]
@@ -56,7 +57,9 @@ async fn remaining(
     ids: &[String],
     changes: &Value,
 ) -> Result<Vec<String>> {
-    let names = if changes.get("payload").is_some() {
+    let names = if changes.get("transitions").is_some() {
+        vec!["status".into()]
+    } else if changes.get("payload").is_some() {
         edit_plan::names(&changes["payload"])
     } else {
         vec!["assignee".to_owned()]
@@ -111,7 +114,12 @@ async fn remaining(
     let incomplete = || Failure(6, "CONFLICT", "Cannot verify all planned IDs".into());
     for row in &rows {
         let id = row["id"].as_str().ok_or_else(incomplete)?;
-        let matches = if let Some(body) = changes.get("payload") {
+        let matches = if let Some(saved) = changes.get("transitions") {
+            let actual = row["fields"]["status"]["id"]
+                .as_str()
+                .ok_or_else(incomplete)?;
+            saved[id]["statusId"] == actual
+        } else if let Some(body) = changes.get("payload") {
             edit_plan::matches(&row["fields"], body)?
         } else {
             let assignee = row["fields"].get("assignee").ok_or_else(incomplete)?;
@@ -138,6 +146,7 @@ impl Options {
     pub async fn run(&self, cli: &Cli, p: &Profile, operation: Operation<'_>) -> Result<()> {
         let op = match operation {
             Operation::Assign(_) => "assign",
+            Operation::Transition(..) => "transition",
             Operation::Edit(body) => {
                 if self.jql.is_some() {
                     edit_plan::validate(body)?;
@@ -182,7 +191,7 @@ impl Options {
         let server = dc.then(|| ServerClient::new(client.clone()));
         let db = Plans::open()?;
         if let Some(jql) = &self.jql {
-            let ids = bulk::ids(
+            let (ids, keys) = bulk::targets(
                 &cloud,
                 server.as_ref(),
                 jql,
@@ -190,6 +199,9 @@ impl Options {
             )
             .await?;
             let changes = match operation {
+                Operation::Transition(id, to) => {
+                    transition_plan::prepare(&client, dc, &ids, &keys, id, to).await?
+                }
                 Operation::Assign(user) => {
                     let name = match user {
                         Some("@me") => account,
@@ -239,6 +251,7 @@ impl Options {
                 cli.compact,
             );
         }
+        let mut checked = None;
         while plan.done < plan.ids.len() {
             let end = (plan.done + if sequential { 1 } else { 1000 }).min(plan.ids.len());
             let batch = &plan.ids[plan.done..end];
@@ -264,9 +277,18 @@ impl Options {
                     );
                 }
             }
+            if op == "transition" && plan.task.is_none() && checked.is_none() {
+                checked = Some(
+                    transition_plan::check(&client, dc, &plan.ids[plan.done..], changes).await?,
+                );
+            }
             if sequential {
                 let issue = &batch[0];
-                let request = if let Some(body) = edit {
+                let request = if op == "transition" {
+                    let transition =
+                        transition_plan::transition_id(&changes["transitions"][issue])?;
+                    super::transition(&client, p, issue, transition)?
+                } else if let Some(body) = edit {
                     let mut request = if let Some(server) = &server {
                         server
                             .issues()
@@ -302,6 +324,16 @@ impl Options {
                     return Err(Failure(10, "PARTIAL_FAILURE", message).into());
                 }
                 db.finish_verified(id, plan.done, end)?;
+            } else if op == "transition" {
+                let body = transition_plan::request(checked.as_ref().unwrap_or(changes), batch)?;
+                bulk::submit_batch(&db, &cloud, id, &plan, end, "TRANSITION_FAILED", || async {
+                    cloud
+                        .issue_bulk_operations()
+                        .submit_bulk_transition(body)
+                        .send_raw()
+                        .await
+                })
+                .await?;
             } else {
                 let (body, failure) = if edit.is_some() {
                     (edit_plan::request(changes, batch)?, "EDIT_FAILED")
