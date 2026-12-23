@@ -2582,3 +2582,109 @@ fn filter_commands_use_the_sdk_and_preserve_unedited_fields() {
         server.join().unwrap();
     }
 }
+
+fn doctor_report(c: &mut Command, code: i32) -> Value {
+    let output = c.output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if code == 0 {
+        assert!(output.stderr.is_empty());
+    } else {
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["exitCode"], code);
+        assert!(!error.to_string().contains("PRIVATE"));
+    }
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], code == 0);
+    assert!(!report.to_string().contains("PRIVATE"));
+    report
+}
+
+#[test]
+fn doctor_validates_local_files_offline_and_promotes_warnings_only_in_strict_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let user = root.join("config.toml");
+    let project = root.join(".jira.toml");
+    let run = |args: &[&str], code| {
+        doctor_report(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", root)
+                .args(["doctor", "--offline"])
+                .args(args),
+            code,
+        )
+    };
+    std::fs::write(&user,"active_profile='work'\n[profiles.work]\nhost='https://example.invalid'\ntype='dc'\nuse_keyring=true\n[profiles.other]\nhost='PRIVATE'\ntype='cloud'").unwrap();
+    for (flags, code) in [(vec![], 0), (vec!["--strict"], 12)] {
+        let r = run(&flags, code);
+        assert_eq!(r["deployment"], "dc");
+        assert_eq!(r["checks"][3]["status"], "warning");
+        assert!(
+            r["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(4)
+                .all(|c| c["status"] == "skipped")
+        );
+    }
+    std::fs::write(&project, "host='PRIVATE'").unwrap();
+    assert_eq!(run(&[], 12)["checks"][1]["status"], "error");
+    std::fs::write(&user, "PRIVATE = [").unwrap();
+    let r = run(&[], 12);
+    assert_eq!(r["checks"][0]["status"], "error");
+    assert_eq!(r["checks"][5]["status"], "skipped");
+}
+
+#[test]
+fn doctor_runs_independent_checks_and_redacts_shared_reports() {
+    for (deployment, v) in [("cloud", 3), ("dc", 2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let info = json!({"version":"1.0"});
+            let user = json!({"accountId":"1","name":"me","displayName":"Example"});
+            for (endpoint, status, data) in [
+                (
+                    "serverInfo",
+                    "503 Unavailable",
+                    json!({"message":"PRIVATE"}),
+                ),
+                ("myself", "401 Unauthorized", json!({"message":"PRIVATE"})),
+                ("serverInfo", "200 OK", info.clone()),
+                ("myself", "200 OK", user.clone()),
+                ("serverInfo", "200 OK", info),
+                ("myself", "200 OK", user),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                read_request(&socket, &format!("GET /rest/api/{v}/{endpoint} "));
+                let body = data.to_string();
+                write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        let run = |args: &[&str], code| {
+            doctor_report(
+                cli()
+                    .env("JIRA_HOST", &host)
+                    .env("JIRA_TYPE", deployment)
+                    .args(["--no-config", "doctor"])
+                    .args(args),
+                code,
+            )
+        };
+        let failed = run(&[], 15);
+        assert_eq!(failed["checks"][4]["code"], "SERVER");
+        assert_eq!(failed["checks"][5]["code"], "AUTHENTICATION");
+        let shared = run(&["--report", "--strict"], 0);
+        assert!(shared.get("version").is_none() && shared.get("user").is_none());
+        assert_eq!(run(&["--check", "server"], 0)["version"], "1.0");
+        assert_eq!(run(&["--check", "authentication"], 0)["user"], "Example");
+        server.join().unwrap();
+    }
+}

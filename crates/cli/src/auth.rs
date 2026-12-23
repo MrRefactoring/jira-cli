@@ -43,7 +43,7 @@ pub async fn user_id(cli: &Cli, p: &crate::Profile) -> Result<String> {
         .to_owned())
 }
 
-async fn identity(client: &jira::Client, deployment: &str) -> Result<Value> {
+pub(super) async fn identity(client: &jira::Client, deployment: &str) -> Result<Value> {
     let name = format!("{deployment} myself get-current-user");
     let me = client
         .send_raw(&generated::request(
@@ -63,17 +63,10 @@ async fn identity(client: &jira::Client, deployment: &str) -> Result<Value> {
     }
     Ok(me["displayName"].clone())
 }
-pub async fn status(cli: &Cli, doctor: bool) -> Result<Value> {
+async fn status(cli: &Cli) -> Result<Value> {
     let p = resolve(cli)?;
     let c = p.client(&p.deployment)?;
     let mut status = json!({"deployment":p.deployment,"readOnly":p.read_only});
-    if doctor {
-        let name = format!("{} server-info get", p.deployment);
-        let info = c
-            .send_raw(&generated::request(&c, &name, generated::Args::default())?)
-            .await?;
-        status["version"] = info["version"].clone();
-    }
     status["user"] = identity(&c, &p.deployment).await?;
     Ok(status)
 }
@@ -82,7 +75,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<Value> {
     let mut cfg = Config::load()?;
     match action {
         Action::List => list(),
-        Action::Status => status(cli, false).await,
+        Action::Status => status(cli).await,
         Action::Switch { name } => {
             cfg.resolve(Some(name))?;
             cfg.active_profile = name.clone();

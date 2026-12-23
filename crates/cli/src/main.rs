@@ -3,6 +3,7 @@ mod api;
 mod auth;
 mod changes;
 mod completion;
+mod doctor;
 mod download;
 mod fields;
 mod filter;
@@ -142,8 +143,10 @@ enum Cmd {
     },
     #[command(about = "Generate shell completion scripts")]
     Completion { shell: clap_complete::Shell },
-    #[command(about = "Check server and authentication using read-only requests")]
-    Doctor,
+    #[command(
+        about = "Check local settings, Jira connectivity and identity. Use --offline for local checks only"
+    )]
+    Doctor(doctor::Options),
     #[command(about="Search and view issues",visible_aliases=["i","issues"])]
     Issue {
         #[command(subcommand)]
@@ -210,17 +213,26 @@ fn resolve_profile(cli: &Cli, explicit: Option<&str>) -> Result<Profile> {
     } else {
         Config::load()?
     };
+    select_profile(cli, explicit, &cfg, &cli.project)
+}
+
+fn select_profile(
+    cli: &Cli,
+    explicit: Option<&str>,
+    cfg: &Config,
+    project: &jira_rs_cli_core::project::Project,
+) -> Result<Profile> {
     let profile = explicit.or(cli.profile.as_deref()).or_else(|| {
         if std::env::var_os("JIRA_PROFILE").is_some() || std::env::var_os("JIRA_HOST").is_some() {
             None
         } else {
-            cli.project.profile.as_deref()
+            project.profile.as_deref()
         }
     });
     let mut p = cfg.resolve(profile)?;
     p.default_project = std::env::var("JIRA_PROJECT")
         .ok()
-        .or_else(|| cli.project.project.clone())
+        .or_else(|| project.project.clone())
         .or(p.default_project);
     p.read_only |= cli.read_only;
     Ok(p)
@@ -262,8 +274,7 @@ async fn run(cli: &Cli) -> Result<()> {
     if cli.offline
         && matches!(
             &cli.cmd,
-            Cmd::Doctor
-                | Cmd::Field { .. }
+            Cmd::Field { .. }
                 | Cmd::Auth {
                     action: auth::Action::Status
                 }
@@ -349,7 +360,7 @@ async fn run(cli: &Cli) -> Result<()> {
         }
         Cmd::Config { .. } => auth::list()?,
         Cmd::Auth { action } => auth::run(cli, action).await?,
-        Cmd::Doctor => auth::status(cli, true).await?,
+        Cmd::Doctor(options) => return doctor::run(cli, options).await,
         Cmd::Completion { shell } => {
             use clap::CommandFactory;
             let name = completion::name();

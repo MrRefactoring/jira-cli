@@ -91,6 +91,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
     if matches!(
         cli.cmd,
         Cmd::Version
+            | Cmd::Doctor(_)
             | Cmd::Schema { .. }
             | Cmd::Capabilities
             | Cmd::Completion { .. }

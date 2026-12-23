@@ -26,6 +26,20 @@ Use `jira init --profile demo --type dc --host https://jira.example.org --projec
 
 High-level lists default to 100 issues. Set a project or JQL filter, or the CLI searches issues assigned to the current user. Use `--all` for all pages or `--limit` and `--offset` for a window. Use `--page-size` to tune API requests. Use `--ndjson` to process issues as they arrive. Low-level API commands fetch a single response. Inspect a change with `--dry-run` before using `--yes`.
 
+## Diagnose a profile
+
+```sh
+jira doctor -p demo
+jira doctor -p demo --offline
+jira doctor --check server
+jira doctor --check authentication
+jira doctor --strict --report > doctor.json
+```
+
+The CLI checks the configuration files and selected profile first. A valid profile lets it check the server and the signed-in user independently. A failed server check does not prevent the identity check. Use `--offline` to skip both the credential store and network requests. Use `--check` to select one network check.
+
+Read the JSON report on stdout even if the command fails. Each entry in `checks` has a status of `ok`, `warning`, `error` or `skipped`. The first error determines the exit code and the diagnostic on stderr. Invalid settings in another saved profile produce a warning. With `--strict`, warnings alone return exit code 12. Use `--report` to omit the display name and Jira version before sharing the output.
+
 ## Issue list comparison
 
 These results compare the list commands in [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/releases/tag/v1.7.0), [rvben v0.4.25](https://github.com/rvben/jira-cli/tree/v0.4.25) and this development version. A dash means the reviewed command does not offer that feature. Planned features are marked explicitly.

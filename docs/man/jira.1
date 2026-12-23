@@ -60,8 +60,21 @@ Write JSON without indentation.
 .El
 .Sh COMMANDS
 .Bl -tag -width "capabilities"
-.It Cm init , auth , config , doctor
-Create a profile, manage credentials, inspect settings or check the connection.
+.It Cm init , auth , config
+Create a profile, manage credentials or inspect settings.
+.It Cm doctor
+Check local settings, server access and authentication.
+Use
+.Fl Fl offline
+for local checks only or
+.Fl Fl check Cm server | authentication
+to select one network check.
+The JSON report goes to standard output even on failure.
+The first failure sets the exit status.
+.Fl Fl strict
+returns 12 for warnings alone.
+.Fl Fl report
+omits the user name and Jira version.
 .It Cm query
 List or view effective local queries.
 Use
