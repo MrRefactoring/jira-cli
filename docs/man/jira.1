@@ -74,7 +74,15 @@ The first failure sets the exit status.
 .Fl Fl strict
 returns 12 for warnings alone.
 .Fl Fl report
-omits the user name and Jira version.
+omits the user name, Jira version and backup path.
+Use
+.Fl Fl fix
+to preview a local field cache repair without contacting Jira.
+Add
+.Fl Fl yes
+to save a backup of a corrupt cache and replace it with an empty database.
+.Fl Fl dry-run
+prevents changes even with confirmation.
 .It Cm query
 List or view effective local queries.
 Use

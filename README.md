@@ -40,6 +40,19 @@ The CLI checks the configuration files and selected profile first. A valid profi
 
 Read the JSON report on stdout even if the command fails. Each entry in `checks` has a status of `ok`, `warning`, `error` or `skipped`. The first error determines the exit code and the diagnostic on stderr. Invalid settings in another saved profile produce a warning. With `--strict`, warnings alone return exit code 12. Use `--report` to omit the display name and Jira version before sharing the output.
 
+### Repair the field cache
+
+A regular `jira doctor` run checks the field cache without deleting expired entries. Use `--fix` to work only on the local field cache. This mode does not need a profile or contact Jira.
+
+```sh
+jira doctor --fix
+jira doctor --fix --yes
+```
+
+The first command shows the plan if the cache is corrupt. The second checks the cache again, saves the original as `cache.db.*.bak` in the same directory and replaces it with an empty database. The next field lookup can fetch fresh data. The backup can contain private field metadata. The CLI prints the backup path unless you use `--report`.
+
+A missing or healthy cache needs no action. The CLI stops if it encounters an active cache lock, a SQLite journal or an access error. Close other cache users before retrying. `--dry-run` prevents changes even with `--yes`. Repair leaves profiles, credentials and `state.db` untouched.
+
 ## Issue list comparison
 
 These results compare the list commands in [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/releases/tag/v1.7.0), [rvben v0.4.25](https://github.com/rvben/jira-cli/tree/v0.4.25) and this development version. A dash means the reviewed command does not offer that feature. Planned features are marked explicitly.

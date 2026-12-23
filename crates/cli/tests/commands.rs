@@ -2615,6 +2615,7 @@ fn doctor_validates_local_files_offline_and_promotes_warnings_only_in_strict_mod
             cli()
                 .current_dir(root)
                 .env("JIRA_CONFIG_DIR", root)
+                .env("JIRA_CACHE_DIR", root)
                 .args(["doctor", "--offline"])
                 .args(args),
             code,
@@ -2668,11 +2669,13 @@ fn doctor_runs_independent_checks_and_redacts_shared_reports() {
                 write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
             }
         });
+        let cache = tempfile::tempdir().unwrap();
         let run = |args: &[&str], code| {
             doctor_report(
                 cli()
                     .env("JIRA_HOST", &host)
                     .env("JIRA_TYPE", deployment)
+                    .env("JIRA_CACHE_DIR", cache.path())
                     .args(["--no-config", "doctor"])
                     .args(args),
                 code,
@@ -2687,4 +2690,94 @@ fn doctor_runs_independent_checks_and_redacts_shared_reports() {
         assert_eq!(run(&["--check", "authentication"], 0)["user"], "Example");
         server.join().unwrap();
     }
+}
+
+#[test]
+fn doctor_rebuilds_only_a_confirmed_corrupt_field_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache.db");
+    let run = |args: &[&str], code| {
+        doctor_report(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", root)
+                .env("JIRA_CACHE_DIR", root)
+                .args(["doctor", "--fix"])
+                .args(args),
+            code,
+        )
+    };
+    assert_eq!(run(&["--yes"], 0)["checks"][0]["status"], "skipped");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    for file in ["cache.db", "state.db", "config.toml"] {
+        std::fs::write(root.join(file), b"PRIVATE damaged").unwrap();
+    }
+    for flags in [vec![], vec!["--dry-run", "--yes"]] {
+        assert_eq!(
+            run(&flags, 0)["checks"][0]["plan"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
+    }
+    let report = run(&["--yes"], 0);
+    let backup = report["checks"][0]["backup"].as_str().unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), b"PRIVATE damaged");
+    for file in ["config.toml", "state.db"] {
+        assert_eq!(std::fs::read(root.join(file)).unwrap(), b"PRIVATE damaged");
+    }
+    let fresh = std::fs::read(&cache).unwrap();
+    assert!(fresh.starts_with(b"SQLite format 3"));
+    let healthy = run(&["--yes"], 0);
+    assert_eq!(healthy["checks"][0]["status"], "ok");
+    assert!(healthy["checks"][0].get("rebuilt").is_none());
+    assert_eq!(std::fs::read(&cache).unwrap(), fresh);
+    assert_eq!(
+        exec(
+            cli().current_dir(root).env("JIRA_CACHE_DIR", root).args([
+                "--no-config",
+                "cache",
+                "status"
+            ]),
+            0
+        )["fieldCatalogs"],
+        0
+    );
+}
+
+#[test]
+fn doctor_does_not_replace_busy_caches_or_follow_project_repair_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache.db");
+    std::fs::write(&cache, b"PRIVATE damaged").unwrap();
+    let run = || {
+        doctor_report(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CACHE_DIR", root)
+                .args(["doctor", "--fix", "--yes"]),
+            12,
+        )
+    };
+    let journal = root.join("cache.db-wal");
+    std::fs::write(&journal, b"PRIVATE").unwrap();
+    run();
+    std::fs::remove_file(journal).unwrap();
+    let lock = std::fs::File::create(root.join("cache.db.lock")).unwrap();
+    lock.try_lock().unwrap();
+    run();
+    drop(lock);
+    std::fs::write(root.join(".jira.toml"), "[aliases]\nrepair='doctor --fix'").unwrap();
+    exec(
+        cli()
+            .current_dir(root)
+            .env("JIRA_CACHE_DIR", root)
+            .args(["--yes", "repair"]),
+        12,
+    );
+    assert_eq!(std::fs::read(cache).unwrap(), b"PRIVATE damaged");
 }

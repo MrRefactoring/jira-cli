@@ -172,7 +172,8 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
                             | crate::issues::Action::Checkout(_)
                     }
                     | Cmd::Plan { clear: Some(_) }
-            ) || matches!(&next.cmd,Cmd::Cache{action} if action=="clear"))
+            ) || matches!(&next.cmd,Cmd::Cache{action} if action=="clear")
+                || matches!(&next.cmd,Cmd::Doctor(options) if options.fix))
         {
             return Err(Failure::config(
                 "Use a direct command to change local settings, branches or stored data",

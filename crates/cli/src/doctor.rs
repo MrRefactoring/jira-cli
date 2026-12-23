@@ -1,5 +1,8 @@
 use crate::{Cli, Config, Failure, Profile, Result, auth, emit, generated, select_profile};
-use jira_rs_cli_core::project::Project;
+use jira_rs_cli_core::{
+    fields::{Cache, CacheStatus},
+    project::Project,
+};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -10,9 +13,15 @@ enum Check {
 
 #[derive(clap::Args)]
 pub struct Options {
+    #[arg(
+        long,
+        conflicts_with = "check",
+        help = "Preview a local field cache rebuild. Add --yes to back up and rebuild a corrupt cache"
+    )]
+    pub(super) fix: bool,
     #[arg(long, help = "Return a nonzero exit code for warnings")]
     strict: bool,
-    #[arg(long, help = "Omit the user name and Jira version")]
+    #[arg(long, help = "Omit the user name, Jira version and backup path")]
     report: bool,
     #[arg(
         long,
@@ -51,6 +60,33 @@ impl Report {
                 None
             }
         }
+    }
+
+    fn cache(&mut self, cli: &Cli, options: &Options) {
+        let apply = options.fix && cli.yes && !cli.dry_run;
+        let mut entry = match Cache::diagnose(apply) {
+            Ok(CacheStatus::Missing) => json!({"status":"skipped","reason":"No field cache"}),
+            Ok(CacheStatus::Healthy) => json!({"status":"ok"}),
+            Ok(CacheStatus::Corrupt) => {
+                self.warning = true;
+                json!({"status":"warning","reason":"Corrupt field cache","plan":["Back up cache.db","Replace cache.db with an empty field cache"],"hint":"Run jira doctor --fix --yes"})
+            }
+            Ok(CacheStatus::Rebuilt(path)) => {
+                let mut result = json!({"status":"ok","rebuilt":true});
+                if !options.report {
+                    result["backup"] = json!(path.to_string_lossy());
+                }
+                result
+            }
+            Err(_) => {
+                let hint =
+                    "Close other cache users and check cache.db access, schema and SQLite journals";
+                self.failure.get_or_insert_with(|| Failure::config(hint));
+                json!({"status":"error","code":"CONFIGURATION","hint":hint})
+            }
+        };
+        entry["check"] = json!("fieldCache");
+        self.checks.push(entry);
     }
 
     fn local(&mut self, cli: &Cli) -> Option<Profile> {
@@ -120,9 +156,7 @@ async fn version(client: &jira::Client, deployment: &str) -> Result<Value> {
     Ok(json!(value))
 }
 
-pub async fn run(cli: &Cli, options: &Options) -> Result<()> {
-    let mut report = Report::default();
-    let mut output = json!({});
+async fn diagnose(cli: &Cli, options: &Options, report: &mut Report, output: &mut Value) {
     let profile = report.local(cli);
     if let Some(p) = &profile {
         output["deployment"] = json!(p.deployment);
@@ -178,10 +212,17 @@ pub async fn run(cli: &Cli, options: &Options) -> Result<()> {
         report.skip("server", reason);
         report.skip("authentication", reason);
     }
+}
+
+pub async fn run(cli: &Cli, options: &Options) -> Result<()> {
+    let mut report = Report::default();
+    let mut output = json!({});
+    if !options.fix {
+        diagnose(cli, options, &mut report, &mut output).await;
+    }
+    report.cache(cli, options);
     if options.strict && report.warning && report.failure.is_none() {
-        report.failure = Some(Failure::config(
-            "Strict mode rejected configuration warnings",
-        ));
+        report.failure = Some(Failure::config("Strict mode rejected diagnostic warnings"));
     }
     output["ok"] = json!(report.failure.is_none());
     output["checks"] = Value::Array(report.checks);
