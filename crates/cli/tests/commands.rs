@@ -2913,3 +2913,165 @@ fn live_issue_schemas_page_creation_fields_and_use_issue_specific_edit_metadata(
         server.join().unwrap();
     }
 }
+
+#[test]
+fn init_local_creates_only_explicit_settings_and_preserves_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = root.join(".jira.toml");
+    let user = root.join("user");
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", &user)
+                .env("JIRA_API_TOKEN", "PRIVATE")
+                .args(args),
+            code,
+        )
+    };
+    run(&["init", "--local", "--profile", "missing"], 12);
+    run(&["init", "--local", "--project", "OPS", "--dry-run"], 0);
+    assert!(!project.exists() && !user.exists());
+    run(
+        &[
+            "init",
+            "--host",
+            "https://example.invalid",
+            "--profile",
+            "demo",
+            "--email",
+            "user@example.invalid",
+        ],
+        0,
+    );
+    let global = std::fs::read(user.join("config.toml")).unwrap();
+    let local = run(
+        &["init", "--local", "--profile", "demo", "--project", "OPS"],
+        0,
+    );
+    assert_eq!(local["saved"], true);
+    let text = std::fs::read_to_string(&project).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.contains("profile = \"demo\"") && text.contains("project = \"OPS\""));
+    assert_eq!(
+        run(
+            &[
+                "issue",
+                "create",
+                "--offline",
+                "--dry-run",
+                "--type",
+                "Task",
+                "--summary",
+                "Example"
+            ],
+            0
+        )["body"]["fields"]["project"]["key"],
+        "OPS"
+    );
+    run(&["init", "--local", "--project", "OTHER"], 12);
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), text);
+    assert_eq!(std::fs::read(user.join("config.toml")).unwrap(), global);
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    exec(
+        cli()
+            .current_dir(&sub)
+            .env("JIRA_CONFIG_DIR", &user)
+            .args(["init", "--local"]),
+        0,
+    );
+    assert_eq!(
+        std::fs::read_to_string(sub.join(".jira.toml")).unwrap(),
+        "[issue]\n"
+    );
+}
+
+#[test]
+fn init_ci_checks_environment_only_and_never_prints_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("config.toml"), "bad = [").unwrap();
+    std::fs::write(root.join(".jira.toml"), "bad = [").unwrap();
+    let run = |env: &[(&str, &str)], code| {
+        let v = exec(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", root)
+                .env("JIRA_CACHE_DIR", root)
+                .env("JIRA_HOST", "https://PRIVATE.example.invalid")
+                .envs(env.iter().copied())
+                .args(["init", "--ci", "--offline"]),
+            code,
+        );
+        assert!(!v.to_string().contains("PRIVATE"));
+        v
+    };
+    let cloud = [
+        ("JIRA_EMAIL", "PRIVATE@example.invalid"),
+        ("JIRA_API_TOKEN", "PRIVATE"),
+    ];
+    assert_eq!(
+        run(&cloud, 0),
+        json!({"deployment":"cloud","authentication":"apiToken","valid":true,"saved":false})
+    );
+    let dc = ("JIRA_TYPE", "dc");
+    let pat = ("JIRA_PAT", "PRIVATE");
+    assert_eq!(run(&[dc, pat], 0)["authentication"], "pat");
+    assert_eq!(
+        run(
+            &[
+                dc,
+                ("JIRA_USERNAME", "PRIVATE"),
+                ("JIRA_PASSWORD", "PRIVATE")
+            ],
+            0
+        )["authentication"],
+        "basic"
+    );
+    for invalid in [
+        vec![],
+        vec![cloud[0]],
+        vec![cloud[1]],
+        vec![cloud[0], ("JIRA_API_TOKEN", "PRIVATE\n")],
+        vec![dc, pat, ("JIRA_USERNAME", "PRIVATE")],
+        vec![dc, ("JIRA_PASSWORD", "PRIVATE")],
+        vec![dc, pat, ("JIRA_PROFILE", "PRIVATE")],
+        vec![dc, pat, ("JIRA_HOST", "https://PRIVATE@example.invalid")],
+    ] {
+        run(&invalid, 12);
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+    for file in ["config.toml", ".jira.toml"] {
+        assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), "bad = [");
+    }
+}
+
+#[test]
+fn init_modes_reject_conflicting_arguments_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec![],
+        vec!["--ci", "--local"],
+        vec!["--ci", "--profile", "demo"],
+        vec!["--local", "--host", "https://example.invalid"],
+        vec!["--local", "--email", "user@example.invalid"],
+        vec!["--ci", "--type", "dc"],
+    ] {
+        let r = cli()
+            .current_dir(dir.path())
+            .env("JIRA_CONFIG_DIR", dir.path())
+            .arg("init")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            r.status.code(),
+            Some(2),
+            "{}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

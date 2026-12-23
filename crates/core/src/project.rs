@@ -50,6 +50,38 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn init(project: Option<&str>, profile: Option<&str>, dry_run: bool) -> Result<()> {
+        use std::io::Write;
+        let path = Path::new(".jira.toml");
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Err(Failure::config(".jira.toml already exists").into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let mut settings = BTreeMap::new();
+        if let Some(key) = project {
+            settings.insert("project", key);
+        }
+        if let Some(name) = profile {
+            if !Config::load()?.profiles.contains_key(name) {
+                return Err(Failure::config("Choose an existing profile for .jira.toml").into());
+            }
+            settings.insert("profile", name);
+        }
+        let content = if settings.is_empty() {
+            "[issue]\n".to_owned()
+        } else {
+            toml::to_string(&settings)?
+        };
+        if !dry_run {
+            let mut file = tempfile::NamedTempFile::new_in(".")?;
+            file.write_all(content.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(path)?;
+        }
+        Ok(())
+    }
+
     pub fn load(config: &Config, path: Option<&Path>) -> Result<Self> {
         let mut result = Self {
             aliases: config.aliases.clone(),

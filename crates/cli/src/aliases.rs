@@ -95,7 +95,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
             | Cmd::Schema { live: false, .. }
             | Cmd::Capabilities
             | Cmd::Completion { .. }
-            | Cmd::Init { .. }
+            | Cmd::Init(_)
             | Cmd::Config { .. }
             | Cmd::Auth {
                 action: crate::auth::Action::Login { .. }
@@ -154,7 +154,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
         if local
             && (matches!(
                 &next.cmd,
-                Cmd::Init { .. }
+                Cmd::Init(_)
                     | Cmd::Auth {
                         action: crate::auth::Action::Login { .. }
                             | crate::auth::Action::Logout

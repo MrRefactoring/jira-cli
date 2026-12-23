@@ -60,8 +60,23 @@ Write JSON without indentation.
 .El
 .Sh COMMANDS
 .Bl -tag -width "capabilities"
-.It Cm init , auth , config
-Create a profile, manage credentials or inspect settings.
+.It Cm init
+Use
+.Fl Fl host Ar url
+to create a user profile.
+Use
+.Fl Fl local
+to create
+.Pa .jira.toml
+in the current directory.
+Optionally set a project and an existing profile name.
+The command does not overwrite a project file.
+Use
+.Fl Fl ci
+to check the host, deployment and authentication variables.
+This check does not change files or contact Jira.
+.It Cm auth , config
+Manage credentials or inspect settings.
 .It Cm doctor
 Check local settings, server access and authentication.
 Use
@@ -245,6 +260,12 @@ Name of the selected profile.
 Base URL of the Jira site.
 .It Ev JIRA_TYPE
 Deployment type, either cloud or dc.
+.It Ev JIRA_EMAIL , JIRA_API_TOKEN
+Cloud authentication for CI.
+.It Ev JIRA_PAT
+Data Center personal access token.
+.It Ev JIRA_USERNAME , JIRA_PASSWORD
+Data Center basic authentication.
 .It Ev JIRA_PROJECT
 Default project key.
 .El

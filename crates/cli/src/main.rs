@@ -9,6 +9,7 @@ mod fields;
 mod filter;
 mod filters;
 mod git;
+mod init;
 mod issues;
 mod manual;
 mod output;
@@ -126,17 +127,8 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    #[command(about = "Create a named profile without saving a token")]
-    Init {
-        #[arg(long)]
-        host: String,
-        #[arg(long="type",default_value="cloud",value_parser=["cloud","dc"])]
-        deployment: String,
-        #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
-        email: Option<String>,
-    },
+    #[command(about = "Create a profile or project file, or validate the CI environment")]
+    Init(init::Options),
     #[command(about = "Inspect configuration")]
     Config {
         #[arg(value_parser=["path","list","validate"])]
@@ -355,33 +347,7 @@ async fn run(cli: &Cli) -> Result<()> {
             }
         }
         Cmd::Api { args } => return api::run(cli, args).await,
-        Cmd::Init {
-            host,
-            deployment,
-            project,
-            email,
-        } => {
-            let mut cfg = Config::load()?;
-            let key = cli.profile.as_deref().unwrap_or("default");
-            if key.is_empty() || cfg.profiles.contains_key(key) {
-                return Err(Failure::config("Choose an unused profile name").into());
-            }
-            let p = Profile {
-                host: host.clone(),
-                deployment: deployment.clone(),
-                email: email.clone(),
-                default_project: project.clone(),
-                read_only: cli.read_only,
-                ..Default::default()
-            };
-            p.validate()?;
-            cfg.profiles.insert(key.to_owned(), p);
-            cfg.active_profile = key.to_owned();
-            if !cli.dry_run {
-                cfg.save()?
-            }
-            json!({"profile":key,"saved":!cli.dry_run})
-        }
+        Cmd::Init(options) => init::run(cli, options)?,
         Cmd::Config { action } if action == "path" => json!(config_path()?),
         Cmd::Config { action } if action == "validate" => {
             for p in Config::load()?.profiles.values() {

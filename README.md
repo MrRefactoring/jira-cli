@@ -26,6 +26,32 @@ Use `jira init --profile demo --type dc --host https://jira.example.org --projec
 
 High-level lists default to 100 issues. Set a project or JQL filter, or the CLI searches issues assigned to the current user. Use `--all` for all pages or `--limit` and `--offset` for a window. Use `--page-size` to tune API requests. Use `--ndjson` to process issues as they arrive. Low-level API commands fetch a single response. Inspect a change with `--dry-run` before using `--yes`.
 
+## Set up a project or CI job
+
+Use `jira init --local` in the directory that needs project settings. Preview the file first.
+
+```sh
+jira init --local --project OPS --dry-run
+jira init --local --project OPS
+```
+
+The command creates `.jira.toml` in the current directory and refuses to replace an existing file. With no settings, it creates an empty `[issue]` section. Add `--profile demo` only if each user of this file has a profile named `demo`. The file contains no host, email or credentials. The command leaves the active user profile unchanged.
+
+For CI, inject the environment variables for one authentication method into the process. Set `JIRA_HOST` and unset `JIRA_PROFILE`. The default deployment is Cloud. Optionally set `JIRA_PROJECT` to a project key or ID.
+
+| Deployment | Authentication | Required variables |
+| --- | --- | --- |
+| `JIRA_TYPE=cloud` | API token | `JIRA_EMAIL` and `JIRA_API_TOKEN` |
+| `JIRA_TYPE=dc` | Personal access token | `JIRA_PAT` |
+| `JIRA_TYPE=dc` | Basic | `JIRA_USERNAME` and `JIRA_PASSWORD` |
+
+```sh
+jira init --ci
+jira doctor --no-config --check authentication --report
+```
+
+The first command validates the environment without reading profiles, writing files or contacting Jira. It rejects missing, empty or conflicting credentials. The second command contacts Jira to verify the identity. Use `--no-config` on subsequent CI requests to keep them independent of saved settings.
+
 ## Diagnose a profile
 
 ```sh

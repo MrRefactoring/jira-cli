@@ -350,7 +350,7 @@ pub fn transition(
     )
 }
 
-fn valid_identifier(id: &str) -> bool {
+pub(crate) fn valid_identifier(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()

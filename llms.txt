@@ -2,6 +2,15 @@
 
 This development version uses the Rust crate jira 0.6.0. The commands jira and jrs run the same code.
 
+## Set up a project or CI job
+
+Use `jira init --local --project OPS --dry-run` to check the project settings.
+Remove `--dry-run` to create `.jira.toml` in the current directory.
+Use `--profile` only with an existing profile.
+Use `jira init --ci` to check environment variables without file changes or network access.
+Use `jira doctor --no-config --check authentication --report` to check the identity with Jira.
+Do not print the values of authentication variables.
+
 ## Select a profile
 
 1. Run `jira auth list`.
