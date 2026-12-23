@@ -93,6 +93,12 @@ to name the new profile.
 Add
 .Fl Fl yes
 to save it without changing the active profile or copying credentials.
+On Linux, this CLI and rvben use the same default configuration path.
+If the paths match, migration stops with exit status 12.
+Set
+.Ev JIRA_CONFIG_DIR
+to a separate directory for the import and later commands.
+Existing plans stay in their original directory.
 .It Cm doctor
 Check local settings, server access and authentication.
 Use

@@ -13,6 +13,11 @@ Do not print the values of authentication variables.
 
 ## Import a profile
 
+On Linux, this CLI and rvben use the same default configuration path.
+If the paths match, set `JIRA_CONFIG_DIR` to a separate directory for this CLI.
+Keep this setting for later commands. Check the destination with `jira config path`.
+The original `state.db` stays in its directory.
+
 Use `jira migrate --from ankitpokhrel` or `jira migrate --from rvben` for a preview.
 Use `--from-profile` to select a named rvben profile and `--profile` to name the new profile.
 Check the host and deployment. Get approval before you add `--yes`.

@@ -63,6 +63,22 @@ Run `jira migrate` in an interactive terminal to find both clients. If both file
 
 The search uses `XDG_CONFIG_HOME` when set. On Windows, the rvben path starts at `%APPDATA%`. For ankitpokhrel, `JIRA_CONFIG_FILE` takes precedence over the standard path. Use `--from` with `--file PATH` for a custom file.
 
+### Linux users of rvben
+
+Both clients default to `$XDG_CONFIG_HOME/jira/config.toml` on Linux, usually `~/.config/jira/config.toml`. If the source and destination resolve to the same file, migration stops with exit code 12. Choose a separate directory for this CLI before importing. Keep `XDG_CONFIG_HOME` unchanged so the CLI can find the source.
+
+```sh
+export JIRA_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/jira-rs-cli"
+jira config path
+jira migrate --from rvben
+jira migrate --from rvben --yes
+jira auth list
+```
+
+Keep `JIRA_CONFIG_DIR` set in later shells and CI jobs. It selects the directory for both `config.toml` and `state.db`. Existing plans stay in their original directory. Migration does not move them.
+
+### Select the source and target profiles
+
 ```sh
 jira migrate --from ankitpokhrel
 jira migrate --from rvben --from-profile work --profile team
@@ -70,7 +86,7 @@ jira migrate --from rvben --from-profile work --profile team --yes
 jira auth login --profile team
 ```
 
-By default, the command previews the import. Check the host and deployment before adding `--yes`. The CLI reads the active rvben profile or its default if none is active. The destination name defaults to the source CLI name. The import leaves your active profile unchanged and refuses to replace an existing profile or source file. If the paths coincide, set `JIRA_CONFIG_DIR` to a separate directory for this CLI and keep it set for later commands.
+By default, the command previews the import. Check the host and deployment before adding `--yes`. The CLI reads the active rvben profile or its default if none is active. The destination name defaults to the source CLI name. The import leaves your active profile unchanged and refuses to replace an existing profile or source file.
 
 Tokens, passwords, client certificates, aliases and credential store entries stay with the original client. Authenticate separately. Use `--read-only` to restrict the new profile.
 

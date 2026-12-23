@@ -3204,3 +3204,53 @@ fn migrate_rejects_source_collisions_and_redacts_parse_errors() {
             .contains("PRIVATE")
     );
 }
+
+#[test]
+fn migrate_rvben_uses_a_separate_config_directory_after_a_collision() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("jira");
+    let destination = root.join("jira-rs-cli");
+    std::fs::create_dir(&source).unwrap();
+    let original = "[default]\nhost='work.example.invalid'\n";
+    std::fs::write(source.join("config.toml"), original).unwrap();
+    std::fs::write(source.join("state.db"), b"existing plans").unwrap();
+
+    let command = || {
+        let mut c = cli();
+        c.current_dir(root)
+            .env("XDG_CONFIG_HOME", root)
+            .env("APPDATA", root);
+        c
+    };
+    let mut conflicting = command();
+    #[cfg(target_os = "linux")]
+    conflicting.env_remove("JIRA_CONFIG_DIR");
+    #[cfg(not(target_os = "linux"))]
+    conflicting.env("JIRA_CONFIG_DIR", &source);
+    let args = ["migrate", "--from", "rvben", "--yes"];
+    let error = exec(conflicting.args(args), 12);
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("JIRA_CONFIG_DIR")
+    );
+
+    let run = |args: &[&str]| exec(command().env("JIRA_CONFIG_DIR", &destination).args(args), 0);
+    assert_eq!(run(&args)["saved"], true);
+    assert_eq!(run(&["auth", "list"])["profiles"], json!(["rvben"]));
+    assert_eq!(
+        run(&["config", "path"]),
+        json!(destination.join("config.toml"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(source.join("config.toml")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read(source.join("state.db")).unwrap(),
+        b"existing plans"
+    );
+    assert!(!destination.join("state.db").exists());
+}
