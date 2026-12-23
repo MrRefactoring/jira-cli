@@ -142,8 +142,8 @@ enum Cmd {
         #[command(subcommand)]
         action: auth::Action,
     },
-    #[command(about = "Generate shell completion scripts")]
-    Completion { shell: clap_complete::Shell },
+    #[command(about = "Generate, install, inspect or remove shell completions")]
+    Completion(completion::Options),
     #[command(
         about = "Check local settings, Jira connectivity and identity. Use --offline for local checks only"
     )]
@@ -362,12 +362,7 @@ async fn run(cli: &Cli) -> Result<()> {
         Cmd::Config { .. } => auth::list()?,
         Cmd::Auth { action } => auth::run(cli, action).await?,
         Cmd::Doctor(options) => return doctor::run(cli, options).await,
-        Cmd::Completion { shell } => {
-            use clap::CommandFactory;
-            let name = completion::name();
-            clap_complete::generate(*shell, &mut Cli::command(), name, &mut std::io::stdout());
-            return Ok(());
-        }
+        Cmd::Completion(options) => return completion::run(cli, options),
         Cmd::Issue { action } => return issues::run(cli, action).await,
     };
     emit(&v, cli.compact)
@@ -389,9 +384,11 @@ async fn execute() -> ExitCode {
         }
     };
     let json = cli.json;
-    let result = async {
+    let result: Result<()> = async {
         let cli = aliases::prepare(cli)?;
-        run(&cli).await
+        run(&cli).await?;
+        completion::on_first_run(&cli);
+        Ok(())
     }
     .await;
     match result {

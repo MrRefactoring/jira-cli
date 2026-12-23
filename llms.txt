@@ -233,3 +233,11 @@ Exit code 4 indicates a permission or policy error. Exit code 13 indicates that 
 
 - [Build and use the CLI](https://github.com/MrRefactoring/jira-cli)
 - [Architecture](https://github.com/MrRefactoring/jira-cli/blob/master/docs/architecture.md)
+
+## Check shell completion
+
+Set `JIRA_NO_COMPLETION=1` to prevent automatic setup.
+Use `jira completion status --shell zsh` to check the user files.
+Replace `zsh` with `bash`, `fish` or `powershell` as necessary.
+Use `jira completion install --dry-run` to see the proposed changes.
+Get approval before you change a shell profile.

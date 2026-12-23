@@ -540,13 +540,19 @@ See [distribution rehearsal](docs/distribution.md) for a local npm installation 
 
 ## Shell completion
 
-Use dynamic completion to include generated API operations and flags. The CLI reads the local catalog without connecting to Jira. Run one of these commands in the current shell. For the alternate executable, replace `jira` with `jrs`.
+Type `jira api cloud issues get --fi` and press Tab to see `--fields` and `--fields-by-keys`. Both `jira` and `jrs` read the local API catalog without connecting to Jira.
 
-| Shell | Command |
-| --- | --- |
-| Bash | `source <(JIRA_COMPLETE=bash jira)` |
-| Zsh | `source <(JIRA_COMPLETE=zsh jira)` |
-| Fish | `JIRA_COMPLETE=fish jira \| source` |
-| PowerShell | `$env:JIRA_COMPLETE='powershell'` then `jira \| Out-String \| Invoke-Expression` then `Remove-Item Env:JIRA_COMPLETE` |
+Global npm installs with lifecycle scripts enabled and the local shell installer set up dynamic completion for the detected shell. For Cargo, standalone binaries or skipped npm scripts, run `jira version` in an interactive terminal to trigger setup. The CLI asks before changing a shell profile. Start a new shell after setup.
 
-For example, type `jira api cloud issues get --fi` and press Tab. To generate a static script for the top-level commands, run `jira completion zsh`. Installation leaves your shell profile unchanged.
+```sh
+jira completion status
+jira completion install --shell zsh --dry-run
+jira completion install --shell zsh
+jira completion uninstall --shell zsh
+```
+
+Select `bash`, `zsh`, `fish` or `powershell` explicitly if your current shell differs from `$SHELL`. Bash uses bash-completion by default. Without it, run `jira completion install --shell bash --activate` to enable completion through `.bashrc`.
+
+Keep `JIRA_NO_COMPLETION=1` set during installation and subsequent runs to skip automatic setup. Uninstall disables automatic setup for that shell until you run `completion install` again. The CLI updates managed scripts on version changes and preserves files you edited. Status reports user files and profile setup. Homebrew manages its own files separately.
+
+To print a dynamic script, run `jira completion zsh --dynamic`. Omit `--dynamic` for static top-level commands. Use `jrs` to print a script for the alternate command.

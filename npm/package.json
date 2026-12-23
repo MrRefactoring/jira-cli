@@ -30,6 +30,7 @@
     "@jira.js/cli-win32-x64": "0.1.0"
   },
   "scripts": {
+    "postinstall": "node bin/postinstall.js",
     "test": "node smoke.mjs"
   }
 }

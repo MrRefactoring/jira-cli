@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { strict as assert } from 'node:assert';
@@ -38,6 +38,22 @@ try {
   }
   const preview = JSON.parse(run('api', 'cloud', 'issues', 'get', 'DEMO-1', '--dry-run'));
   assert.equal(preview.path, '/rest/api/3/issue/DEMO-1');
+  const config = join(root, 'shell');
+  const postinstall = join(work, 'node_modules', manifest.name, 'bin', 'postinstall.js');
+  const setup = overrides => execFileSync(process.execPath, [postinstall], {
+    env: { ...process.env, CI: undefined, JIRA_NO_COMPLETION: undefined,
+      JIRA_COMPLETE: undefined, SHELL: '/bin/fish', XDG_CONFIG_HOME: config,
+      XDG_DATA_HOME: join(root, 'data'), npm_config_global: 'true', ...overrides },
+  });
+  setup({ npm_config_global: undefined });
+  setup({ JIRA_NO_COMPLETION: '1' });
+  setup({ CI: 'true' });
+  await assert.rejects(readFile(join(config, 'fish', 'completions', 'jira.fish')), { code: 'ENOENT' });
+  setup({});
+  for (const name of ['jira', 'jrs']) {
+    const script = await readFile(join(config, 'fish', 'completions', name + '.fish'), 'utf8');
+    assert.ok(script.includes('--command ' + name));
+  }
   const packageName = `@jira.js/cli-${target}`;
   const nativeManifest = join(work, 'node_modules', packageName, 'package.json');
   await writeFile(nativeManifest, JSON.stringify({ name: packageName, version: '0.0.0-mismatch' }));

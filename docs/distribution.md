@@ -25,3 +25,11 @@ The manual Package rehearsal workflow uses six native runners and two Alpine Lin
 - Include license notices, checksums and provenance with the binaries.
 - Confirm ownership of the npm scope and Cargo names.
 - Verify the packages on each platform before promoting a release. Require explicit maintainer approval for publication.
+
+## Rehearse shell completion
+
+After the release build, run `sh packaging/install.sh target/release` to install both binaries in `~/.local/bin`. Set `JIRA_BIN_DIR` to choose another directory on your PATH. The installer refuses to overwrite either executable. It runs completion setup without prompts. Run `jira version` interactively to approve any required profile changes.
+
+The unpublished HEAD formula in `packaging/jira-cli.rb` installs scripts for Bash, Zsh, Fish and PowerShell under Homebrew's prefix. The formula includes a marker to skip automatic user setup. Homebrew owns these files across upgrades and removal. Follow [Homebrew shell setup](https://docs.brew.sh/Shell-Completion) to enable the relevant search paths.
+
+Run `python3 crates/cli/tests/completion.py target/release` to test both command names in temporary home directories. The test skips shells that are absent from PATH.

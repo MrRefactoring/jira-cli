@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
@@ -56,7 +57,7 @@ class Jira(BaseHTTPRequestHandler):
 def run(args, answers="", code=0, action="create", **extra):
     requests.clear()
     submitted.clear()
-    command = ["migrate"] if action == "migrate" else ["issue", action]
+    command = [action] if action in ("migrate", "version", "completion") else ["issue", action]
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
@@ -128,3 +129,27 @@ with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Ji
     assert "PRIVATE" not in output and not os.path.exists(env["JIRA_CONFIG_DIR"])
     run([], action="migrate", CI="true", code=2)
     server.shutdown()
+
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    profile = home / ".zshrc"
+    script = home / ".local/share/zsh/site-functions/_jira"
+    env = dict(HOME=directory, SHELL="/bin/zsh", JIRA_CONFIG_DIR=directory)
+    profile.write_text("export EXISTING=1")
+    run([], action="version", JIRA_NO_COMPLETION="1")
+    run([], action="version", CI="true")
+    run(["--no-input"], action="version")
+    assert not script.exists()
+    output = run([], "n\n", action="version")
+    assert ".zshrc" in output and script.is_file()
+    assert profile.read_text() == "export EXISTING=1"
+    assert ".zshrc" not in run([], action="version")
+    run(["install"], "y\n", action="completion")
+    activated = profile.read_text()
+    assert activated.startswith("export EXISTING=1") and "_jrs" in activated
+    run(["install"], action="completion")
+    assert profile.read_text() == activated
+    run(["uninstall"], "y\n", action="completion")
+    assert profile.read_text() == "export EXISTING=1" and not script.exists()
+    run([], action="version")
+    assert not script.exists()

@@ -3254,3 +3254,53 @@ fn migrate_rvben_uses_a_separate_config_directory_after_a_collision() {
     );
     assert!(!destination.join("state.db").exists());
 }
+
+#[test]
+fn completion_management_preserves_profiles_and_foreign_scripts() {
+    for (shell, file) in [
+        ("bash", "jira"),
+        ("zsh", "_jira"),
+        ("fish", "jira.fish"),
+        ("powershell", "jira.ps1"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |action: &str, flags: &[&str], code| {
+            exec(
+                cli()
+                    .current_dir(root)
+                    .env("HOME", root)
+                    .env("USERPROFILE", root)
+                    .env("XDG_DATA_HOME", root.join("data"))
+                    .env("XDG_CONFIG_HOME", root.join("config"))
+                    .env("ZDOTDIR", root)
+                    .args(["completion", action, "--shell", shell])
+                    .args(flags),
+                code,
+            )
+        };
+        let preview = run("install", &["--dry-run", "--yes"], 0);
+        let path = std::path::PathBuf::from(preview["files"][0]["path"].as_str().unwrap());
+        assert!(path.starts_with(root) && path.ends_with(file));
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+        let report = run("install", &[], 0);
+        assert!(path.is_file());
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("JIRA_COMPLETE")
+        );
+        if matches!(shell, "powershell" | "zsh") {
+            assert_eq!(report["activation"], "pending");
+            assert!(!std::path::Path::new(report["profile"].as_str().unwrap()).exists());
+        }
+        assert_eq!(run("status", &[], 0)["files"][0]["status"], "installed");
+        run("uninstall", &[], 0);
+        assert!(!path.exists());
+        std::fs::write(&path, "user script").unwrap();
+        assert_eq!(run("status", &[], 0)["files"][0]["status"], "unmanaged");
+        run("install", &["--yes"], 2);
+        run("uninstall", &["--yes"], 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user script");
+    }
+}

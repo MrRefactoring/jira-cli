@@ -266,7 +266,19 @@ Use
 .Fl Fl all
 to request all items when the command supports pagination.
 .It Cm completion
-Generate a completion script for the specified shell.
+Use
+.Cm install , status
+or
+.Cm uninstall
+with
+.Fl Fl shell Ar shell
+to manage user completion files for both command names.
+Use
+.Fl Fl activate
+with Bash to load completions from .bashrc.
+To print a script, supply the shell name and optionally
+.Fl Fl dynamic
+for API operations and flags.
 .It Cm version
 Show the CLI version, SDK version and operation count.
 .El
@@ -276,6 +288,8 @@ Show the CLI version, SDK version and operation count.
 Directory for config.toml and state.db.
 .It Ev JIRA_CACHE_DIR
 Directory for cache.db.
+.It Ev JIRA_NO_COMPLETION
+Set to 1 to skip automatic completion setup.
 .It Ev JIRA_PROFILE
 Name of the selected profile.
 .It Ev JIRA_HOST

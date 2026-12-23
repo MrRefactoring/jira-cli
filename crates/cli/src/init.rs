@@ -15,7 +15,7 @@ pub struct Options {
     #[arg(long,conflicts_with_all=["ci","host","deployment","email","config","no_config","read_only"],help="Create .jira.toml in this directory without overwriting an existing file")]
     local: bool,
     #[arg(long,conflicts_with_all=["host","deployment","project","email","profile","config"],help="Check Jira environment variables without reading profiles, writing files or contacting Jira")]
-    ci: bool,
+    pub(super) ci: bool,
 }
 
 fn ci() -> Result<Value> {
