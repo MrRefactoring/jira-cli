@@ -2781,3 +2781,135 @@ fn doctor_does_not_replace_busy_caches_or_follow_project_repair_aliases() {
     );
     assert_eq!(std::fs::read(cache).unwrap(), b"PRIVATE damaged");
 }
+
+#[test]
+fn issue_schemas_are_static_without_live_and_do_not_need_a_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "bad = [").unwrap();
+    for action in ["create", "edit"] {
+        let schema = exec(
+            cli()
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["schema", "issue", action, "--offline"]),
+            0,
+        );
+        assert_eq!(schema["command"], format!("issue {action}"));
+        assert!(schema.get("jiraFields").is_none());
+        let fields = schema["fields"].as_array().unwrap();
+        assert!(
+            fields
+                .iter()
+                .any(|f| f["flag"] == "--field" && f["repeatable"] == true)
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|f| f["flag"] == "--summary" && f["takesValue"] == true)
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|f| f["flag"] == "--editor" && f["takesValue"] == false)
+        );
+        assert_eq!(fields.iter().any(|f| f["name"] == "key"), action == "edit");
+    }
+    let conflict = cli()
+        .args(["schema", "issue", "edit", "OPS-1", "--live", "--offline"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(conflict.stdout.is_empty());
+    exec(
+        cli().args(["schema", "cloud", "issues", "get", "--live"]),
+        2,
+    );
+}
+
+#[test]
+fn live_issue_schemas_page_creation_fields_and_use_issue_specific_edit_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".jira.toml"),
+        "project='OPS'\n[issue]\ndefault_type='Bug'",
+    )
+    .unwrap();
+    for (deployment, v) in [("cloud", 3), ("dc", 2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let path = format!("/rest/api/{v}/issue");
+            let types = format!("{path}/createmeta/OPS/issuetypes");
+            let type_rows = if v == 3 { "issueTypes" } else { "values" };
+            let field_rows = if v == 3 { "fields" } else { "values" };
+            let field = json!({"fieldId":"customfield_10","required":true,"operations":["set"],"allowedValues":[{"id":"7","value":"East"}],"schema":{"type":"option"}});
+            for (endpoint, body) in [
+                (
+                    types.clone(),
+                    json!({(type_rows):[{"name":"Story","id":"1"}],"startAt":0,"total":2}),
+                ),
+                (
+                    format!("{types}?startAt=1"),
+                    json!({(type_rows):[{"name":"Bug","id":"42"}],"startAt":1,"total":2}),
+                ),
+                (
+                    format!("{types}/42"),
+                    json!({(field_rows):[{"key":"summary","required":true}],"startAt":0,"total":2}),
+                ),
+                (
+                    format!("{types}/42?startAt=1"),
+                    json!({(field_rows):[field],"startAt":1,"total":2}),
+                ),
+                (
+                    format!("{path}/OPS-42/editmeta"),
+                    json!({"fields":{"labels":{"required":false,"operations":["add","remove"]}}}),
+                ),
+                (
+                    format!("{path}/createmeta/NEW/issuetypes/17"),
+                    json!({"results":[],"total":0}),
+                ),
+                (
+                    types,
+                    json!({(type_rows):[{"id":"4","name":"Bug"},{"id":"5","name":"bug"}],"total":2}),
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                assert!(read_request(&socket, &format!("GET {endpoint} ")).is_empty());
+                let data = body.to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
+            }
+        });
+        let run = |args: &[&str], code| {
+            exec(
+                cli()
+                    .current_dir(dir.path())
+                    .env("JIRA_HOST", &host)
+                    .env("JIRA_TYPE", deployment)
+                    .args(["--read-only", "schema", "issue"])
+                    .args(args)
+                    .arg("--live"),
+                code,
+            )
+        };
+        let schema = run(&["create"], 0);
+        assert_eq!(schema["issueTypeId"], "42");
+        assert_eq!(schema["project"], "OPS");
+        assert_eq!(schema["jiraFields"]["summary"]["required"], true);
+        assert_eq!(
+            schema["jiraFields"]["customfield_10"]["allowedValues"][0]["id"],
+            "7"
+        );
+        let edit = run(&["edit", "OPS-42"], 0);
+        assert_eq!(
+            edit["jiraFields"]["labels"]["operations"],
+            json!(["add", "remove"])
+        );
+        let by_id = run(&["create", "--type", "17", "--project", "NEW"], 0);
+        assert_eq!(by_id["jiraFields"], json!({}));
+        assert!(
+            run(&["create", "--type", "Bug"], 2)
+                .to_string()
+                .contains("Ambiguous")
+        );
+        server.join().unwrap();
+    }
+}

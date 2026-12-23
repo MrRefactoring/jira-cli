@@ -53,6 +53,27 @@ The first command shows the plan if the cache is corrupt. The second checks the 
 
 A missing or healthy cache needs no action. The CLI stops if it encounters an active cache lock, a SQLite journal or an access error. Close other cache users before retrying. `--dry-run` prevents changes even with `--yes`. Repair leaves profiles, credentials and `state.db` untouched.
 
+## Inspect issue fields
+
+Use the static schema to find command arguments without loading a profile or connecting to Jira.
+
+```sh
+jira schema issue create
+jira schema issue edit
+```
+
+Add `--live` to read Jira metadata for the selected account. These examples use read-only requests on Cloud and Data Center.
+
+```sh
+jira schema issue create --project OPS --type Bug --live
+jira schema issue edit OPS-42 --live
+jira schema issue create --project OPS --type 10001 --live | jq '.jiraFields | map_values(select(.required == true))'
+```
+
+The `fields` array describes CLI arguments. The live response also contains `jiraFields`, keyed by Jira field ID. For example, read `.jiraFields.summary.required`, `.jiraFields.labels.operations` or `.jiraFields.customfield_10016.allowedValues`. Jira can omit properties. A missing list of allowed values does not imply that any value is valid.
+
+For creation, the CLI uses the configured default project and issue type when you omit the flags. A numeric type ID skips the name lookup. Use an ID if multiple types have the same name. For edits, supply an issue key or ID. The response describes fields for that issue and can contain private values. The CLI does not cache these responses.
+
 ## Issue list comparison
 
 These results compare the list commands in [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/releases/tag/v1.7.0), [rvben v0.4.25](https://github.com/rvben/jira-cli/tree/v0.4.25) and this development version. A dash means the reviewed command does not offer that feature. Planned features are marked explicitly.

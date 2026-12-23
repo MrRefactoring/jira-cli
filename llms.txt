@@ -58,6 +58,16 @@ A command in the catalog does not prove that the account has permission to use i
 A low-level command returns one response by default.
 Use `--all` to read all items if the command supports pagination.
 
+## Check issue fields
+
+Use `jira schema issue create` or `jira schema issue edit` to read CLI arguments in `fields`.
+Use `jira schema issue create --project OPS --type Bug --live` to read creation metadata.
+Use the type ID if two issue types have the same name.
+Use `jira schema issue edit OPS-42 --live` to read edit metadata for one issue.
+Read `jiraFields` by field ID. Check `required`, `schema`, `allowedValues` and `operations` when present.
+Do not assume that a missing list of values permits all values.
+Do not publish field metadata.
+
 ## Change data
 
 Check the target profile and the issue key. Use `--dry-run` to inspect the request.

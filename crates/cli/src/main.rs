@@ -104,6 +104,12 @@ enum Cmd {
     Schema {
         #[arg(long)]
         all: bool,
+        #[arg(long, conflicts_with_all=["all","offline"], help="Read current Jira fields for issue create or issue edit")]
+        live: bool,
+        #[arg(long, help = "Project key or ID for issue create")]
+        project: Option<String>,
+        #[arg(long = "type", help = "Issue type name or ID for issue create")]
+        kind: Option<String>,
         path: Vec<String>,
     },
     #[command(about = "Inspect compiled API support without connecting")]
@@ -322,7 +328,32 @@ async fn run(cli: &Cli) -> Result<()> {
         Cmd::Capabilities => {
             json!({"compiled":schema(&[],false)?,"operations":generated::catalog().count()})
         }
-        Cmd::Schema { path, all } => schema(path, *all)?,
+        Cmd::Schema {
+            path,
+            all,
+            live,
+            project,
+            kind,
+        } => {
+            if path.first().is_some_and(|s| s == "issue") {
+                if *all {
+                    return Err("--all is only available for the API catalog".into());
+                }
+                issues::schema::describe(
+                    cli,
+                    &path[1..],
+                    *live,
+                    project.as_deref(),
+                    kind.as_deref(),
+                )
+                .await?
+            } else {
+                if *live || project.is_some() || kind.is_some() {
+                    return Err("Use --live with schema issue create or schema issue edit".into());
+                }
+                schema(path, *all)?
+            }
+        }
         Cmd::Api { args } => return api::run(cli, args).await,
         Cmd::Init {
             host,

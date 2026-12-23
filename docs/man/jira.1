@@ -208,6 +208,20 @@ Inspect Jira fields and manage cached metadata.
 Inspect aliases or manage global definitions.
 .It Cm capabilities , schema
 Inspect available APIs and command flags without a connection.
+Use
+.Cm schema issue create
+or
+.Cm schema issue edit
+for static CLI arguments.
+Add
+.Fl Fl live
+to read Jira field metadata in jiraFields.
+For creation, specify
+.Fl Fl project Ar project
+and
+.Fl Fl type Ar name-or-id
+or configure defaults.
+For edits, supply an issue key or ID.
 .It Cm api
 Run one SDK operation or supply a relative request path.
 A generated operation returns one response by default.
@@ -251,6 +265,8 @@ Code 14 indicates an unsupported operation.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 jira schema cloud issues get
+jira schema issue create --project OPS --type Bug --live
+jira schema issue edit OPS-42 --live
 jira issue list --project OPS --limit 20 --json
 jira issue edit OPS-42 --add labels=triage --dry-run
 jira issue attach OPS-42 --attach report.pdf --dry-run

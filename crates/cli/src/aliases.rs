@@ -92,7 +92,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
         cli.cmd,
         Cmd::Version
             | Cmd::Doctor(_)
-            | Cmd::Schema { .. }
+            | Cmd::Schema { live: false, .. }
             | Cmd::Capabilities
             | Cmd::Completion { .. }
             | Cmd::Init { .. }

@@ -1,4 +1,4 @@
-use super::text::Format;
+use super::{metadata, text::Format};
 use crate::{Profile, Result};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -62,63 +62,6 @@ pub(super) fn choose<'a>(
                 .ok_or_else(|| "Invalid selection".into())
         })
         .collect()
-}
-
-async fn metadata(p: &Profile, project: &str, kind: Option<&str>) -> Result<Vec<Value>> {
-    let client = p.client(&p.deployment)?;
-    let mut req = if p.deployment == "dc" {
-        let sdk = jira::server::ServerClient::new(client.clone());
-        let issues = sdk.issues();
-        match kind {
-            Some(id) => issues
-                .get_create_issue_meta_issue_type_id(project, id)
-                .config()?,
-            None => issues.get_create_issue_meta_issue_types(project).config()?,
-        }
-    } else {
-        let sdk = jira::cloud::CloudClient::new(client.clone());
-        let issues = sdk.issues();
-        match kind {
-            Some(id) => issues
-                .get_create_issue_meta_issue_type_id(project, id)
-                .config()?,
-            None => issues.get_create_issue_meta_issue_types(project).config()?,
-        }
-    };
-    let keys = if kind.is_some() {
-        ["fields", "results", "values"]
-    } else {
-        ["issueTypes", "createMetaIssueType", "values"]
-    };
-    let mut all = vec![];
-    loop {
-        let page = client.send_raw(&req).await?;
-        let rows = keys
-            .iter()
-            .find_map(|key| page[key].as_array())
-            .ok_or("Missing Jira creation metadata")?;
-        if page["startAt"]
-            .as_u64()
-            .is_some_and(|offset| offset != all.len() as u64)
-        {
-            return Err("Unexpected creation metadata offset".into());
-        }
-        all.extend(rows.iter().cloned());
-        if page["total"]
-            .as_u64()
-            .map_or(page["isLast"] != false, |total| all.len() as u64 >= total)
-        {
-            return Ok(all);
-        }
-        if rows.is_empty() || page["isLast"] == true || page["startAt"].is_null() {
-            return Err("Incomplete Jira creation metadata".into());
-        }
-        req.query.retain(|(k, _)| k != "startAt");
-        req.query.push((
-            "startAt".into(),
-            jira::core::QueryValue::Scalar(all.len().to_string()),
-        ));
-    }
 }
 
 fn reference(v: &Value) -> Result<Value> {
@@ -193,22 +136,9 @@ pub async fn complete(p: &Profile, offline: bool, payload: &mut Value) -> Result
         let id = if let Some(id) = fields["issuetype"]["id"].as_str() {
             id.to_owned()
         } else {
-            let types = metadata(p, &project, None).await?;
+            let types = metadata::create(p, &project, None).await?;
             let selected = if let Some(name) = fields["issuetype"]["name"].as_str() {
-                let matches = types
-                    .iter()
-                    .filter(|t| {
-                        t["name"]
-                            .as_str()
-                            .is_some_and(|v| v.eq_ignore_ascii_case(name))
-                    })
-                    .collect::<Vec<_>>();
-                let [only] = matches.as_slice() else {
-                    return Err(
-                        "Issue type not found or ambiguous. Supply issuetype.id in --input".into(),
-                    );
-                };
-                *only
+                metadata::by_name(&types, name)?
             } else if fields["issuetype"].is_null() {
                 choose("Issue type", &types, false)?[0]
             } else {
@@ -222,17 +152,14 @@ pub async fn complete(p: &Profile, offline: bool, payload: &mut Value) -> Result
             }
             id.to_owned()
         };
-        for field in metadata(p, &project, Some(&id)).await? {
+        for field in metadata::create(p, &project, Some(&id)).await? {
             if field["required"] != true
                 || field["hasDefaultValue"] == true
                 || !field["defaultValue"].is_null()
             {
                 continue;
             }
-            let key = field["fieldId"]
-                .as_str()
-                .or_else(|| field["key"].as_str())
-                .ok_or("Missing required field ID")?;
+            let key = metadata::field_id(&field)?;
             if payload["fields"][key].is_null() && payload["update"].get(key).is_none() {
                 if field["operations"]
                     .as_array()
