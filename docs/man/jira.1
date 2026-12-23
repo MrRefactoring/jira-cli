@@ -125,7 +125,14 @@ Use an explicit key or
 .Fl Fl from-branch
 for changes.
 .It Cm plan
-Inspect saved transition, edit, assignment and move plans.
+Inspect saved deletion, transition, edit, assignment and move plans.
+Use
+.Cm issue delete Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review a deletion plan.
+Select all subtasks explicitly.
+The CLI checks subtask relationships again.
+It deletes children before parents.
+An unconfirmed deletion stops the plan without a retry.
 For transitions, select a destination status with
 .Fl Fl to Ar STATUS
 or a transition with

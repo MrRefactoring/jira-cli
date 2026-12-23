@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 
 mod assets;
 mod bulk;
+mod delete_plan;
 mod edit_plan;
 mod editor;
 mod movement;
@@ -133,7 +134,9 @@ pub enum Action {
     Delete {
         #[command(flatten)]
         target: crate::git::Target,
-        #[arg(long)]
+        #[command(flatten)]
+        plan: planned::Options,
+        #[arg(long,conflicts_with_all=["jql","apply_plan"],help="Also delete subtasks of a single issue. Unavailable for plans")]
         delete_subtasks: bool,
     },
     #[command(about = "Switch to an existing local branch for this issue")]
@@ -492,6 +495,9 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
                 return emit(&json!({"key":key,"upload":upload.preview()}), cli.compact);
             }
             emit(&upload.send(&p, &key).await?, cli.compact)
+        }
+        Action::Delete { plan, .. } if plan.jql.is_some() || plan.apply_plan.is_some() => {
+            plan.run(cli, &p, planned::Operation::Delete).await
         }
         Action::Assign { plan, user, .. } if plan.jql.is_some() || plan.apply_plan.is_some() => {
             plan.run(cli, &p, planned::Operation::Assign(user.as_deref()))

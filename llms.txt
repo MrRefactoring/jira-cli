@@ -45,6 +45,16 @@ Use `--from-branch` only if the user selected the branch as the source of the ke
 The command `jira issue start` includes the issue summary in the branch name by default.
 Use `--branch` to specify a name without the summary.
 
+## Review a deletion plan
+
+Use `jira issue delete --jql JQL --limit N --dry-run` to preview the selection.
+Check all issue IDs and subtasks.
+Do not add missing subtasks without approval.
+Use `jira issue delete --apply-plan ID --dry-run` to inspect the saved plan.
+Deletion requires explicit approval for that plan ID.
+If the plan status is `unconfirmed`, stop and check Jira.
+Do not repeat a deletion request.
+
 ## Transition issues from a query
 
 Use `jira issue transition --jql JQL --to STATUS --limit N` to save a plan.

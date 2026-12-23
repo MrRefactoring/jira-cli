@@ -2136,3 +2136,178 @@ fn dc_transition_checks_every_destination_and_recovers_without_repeating_post() 
     assert_eq!(run(&apply, 0)["done"], 2);
     server.join().unwrap();
 }
+
+#[test]
+fn cloud_delete_rejects_missing_children_and_checks_again_before_deleting() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/3/myself ";
+        let actor = json!({"accountId":"actor"});
+        let search = "GET /rest/api/3/search/jql?";
+        let targets =
+            json!({"issues":[{"id":"11","key":"A-1"},{"id":"12","key":"A-2"}],"isLast":true});
+        let fetch = "POST /rest/api/3/issue/bulkfetch ";
+        let parent = json!({"id":"11","fields":{"subtasks":[{"id":"12","key":"A-2"}]}});
+        let other = json!({"id":"11","fields":{"subtasks":[{"id":"12","key":"A-2"},{"id":"13","key":"A-3"}]}});
+        let child = json!({"id":"12","fields":{"subtasks":[]}});
+        let good = json!({"issues":[parent,child]});
+        for (request, data) in [
+            (me, actor.clone()),
+            (search, targets.clone()),
+            (fetch, json!({"issues":[other,child]})),
+            (me, actor.clone()),
+            (search, targets.clone()),
+            (fetch, json!({"issues":[parent]})),
+            (me, actor.clone()),
+            (search, targets),
+            (fetch, good.clone()),
+            (me, actor.clone()),
+            (me, actor.clone()),
+            (fetch, json!({"issues":[other,child]})),
+            (me, actor.clone()),
+            (fetch, good),
+            (
+                "DELETE /rest/api/3/issue/12?deleteSubtasks=false ",
+                Value::Null,
+            ),
+            (
+                "DELETE /rest/api/3/issue/11?deleteSubtasks=false ",
+                Value::Null,
+            ),
+            (me, actor),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&socket, request);
+            if request == fetch {
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(parsed["fields"], json!(["subtasks"]));
+            }
+            if data.is_null() {
+                write!(
+                    socket,
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            } else {
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+            }
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .args(["issue", "delete"])
+                .args(args),
+            code,
+        )
+    };
+    let args = ["--jql", "project = A", "--all"];
+    run(&["--jql", "project = A"], 2);
+    assert!(
+        run(&args, 6)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("A-3")
+    );
+    run(&args, 6);
+    let plan = run(&args, 0);
+    assert_eq!(plan["issueIds"], json!(["12", "11"]));
+    assert_eq!(plan["changes"]["deleteSubtasks"], false);
+    let id = plan["planId"].as_str().unwrap();
+    run(&["--apply-plan", id], 13);
+    assert_eq!(
+        run(&["--apply-plan", id, "--dry-run"], 0)["status"],
+        "ready"
+    );
+    let apply = ["--apply-plan", id, "--yes"];
+    assert!(
+        run(&apply, 6)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("A-3")
+    );
+    assert_eq!(run(&apply, 0)["done"], 2);
+    assert_eq!(run(&apply, 0)["status"], "complete");
+    server.join().unwrap();
+}
+
+#[test]
+fn dc_delete_does_not_repeat_an_unconfirmed_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let me = "GET /rest/api/2/myself ";
+        let actor = json!({"name":"tester"});
+        let a = "GET /rest/api/2/issue/11?";
+        let b = "GET /rest/api/2/issue/12?";
+        let parent = json!({"id":"11","fields":{"subtasks":[{"id":"12","key":"A-2"}]}});
+        let child = json!({"id":"12","fields":{"subtasks":[]}});
+        for (request, data) in [
+            (me, actor.clone()),
+            (
+                "GET /rest/api/2/search?",
+                json!({"issues":[{"id":"11"},{"id":"12"}],"startAt":0,"total":2,"maxResults":100}),
+            ),
+            (a, parent.clone()),
+            (b, child.clone()),
+            (me, actor.clone()),
+            (b, child),
+            (a, parent),
+            (
+                "DELETE /rest/api/2/issue/12?deleteSubtasks=false ",
+                Value::Null,
+            ),
+            (me, actor.clone()),
+            (me, actor),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_request(&socket, request);
+            if data.is_null() {
+                continue;
+            }
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.to_string().len(),data).unwrap();
+        }
+    });
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .env("JIRA_HOST", &host)
+                .env("JIRA_CONFIG_DIR", dir.path())
+                .env("JIRA_TYPE", "dc")
+                .args(["issue", "delete"])
+                .args(args),
+            code,
+        )
+    };
+    let plan = run(&["--jql", "project = A", "--limit", "2"], 0);
+    let id = plan["planId"].as_str().unwrap();
+    let apply = ["--apply-plan", id, "--yes"];
+    run(&apply, 10);
+    run(&apply, 6);
+    let stopped = run(&["--apply-plan", id, "--dry-run"], 0);
+    assert_eq!(stopped["status"], "unconfirmed");
+    assert_eq!(stopped["unconfirmedIssueId"], "12");
+    server.join().unwrap();
+}
+
+#[test]
+fn deletion_plans_never_allow_cascading_flags() {
+    for args in [
+        vec!["--jql", "project = A", "--all"],
+        vec!["--apply-plan", "example"],
+    ] {
+        let result = cli()
+            .args(["issue", "delete", "--delete-subtasks"])
+            .args(args)
+            .arg("--dry-run")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--delete-subtasks"));
+    }
+}

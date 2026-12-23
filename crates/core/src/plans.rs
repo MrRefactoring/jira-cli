@@ -114,6 +114,9 @@ impl Plans {
     pub fn claim(&self, id: &str, done: usize) -> Result<()> {
         self.changed(self.0.execute("UPDATE plans SET status='submitting' WHERE id=?1 AND done=?2 AND status='ready' AND expires>unixepoch()",params![id,i64::try_from(done)?])?)
     }
+    pub fn stop_delete(&self, id: &str, done: usize) -> Result<()> {
+        self.changed(self.0.execute("UPDATE plans SET status='unconfirmed',changes=NULL WHERE operation='delete' AND id=?1 AND done=?2 AND status='submitting'",params![id,i64::try_from(done)?])?)
+    }
     pub fn finish_verified(&self, id: &str, done: usize, end: usize) -> Result<()> {
         self.changed(self.0.execute(
             "UPDATE plans SET status=CASE WHEN ?3=json_array_length(ids) THEN 'complete' ELSE 'ready' END,

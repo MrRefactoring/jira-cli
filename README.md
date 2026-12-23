@@ -261,6 +261,20 @@ Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/
 
 The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
 
+### Delete only the selected issues
+
+```sh
+jira issue delete --jql 'key in (QA-1, QA-2)' --all --dry-run
+jira issue delete --jql 'key in (QA-1, QA-2)' --all
+jira issue delete --apply-plan PLAN_ID --dry-run
+```
+
+The first command previews the selection. The second saves the exact IDs and subtask relationships for 24 hours. Review the saved plan before using `jira issue delete --apply-plan PLAN_ID --yes`. Deletion is irreversible.
+
+Select every subtask explicitly. A missing child, including one excluded by `--limit`, stops the entire plan. The CLI lists the missing children reported by Jira. Before applying the plan it checks the remaining relationships again. An incomplete response or a changed relationship stops the run before the first pending deletion.
+
+Cloud and Data Center delete issues individually, children before parents. Each request sets `deleteSubtasks=false` to prevent cascading deletes. The single-issue flag `--delete-subtasks` is unavailable for plans. The CLI records each confirmed deletion. If the result is uncertain, it stops without retrying. Inspect `--apply-plan PLAN_ID --dry-run` and check Jira before preparing a new plan. A missing issue can also indicate lost access. Completed deletions cannot be rolled back.
+
 ### Transition issues by destination or ID
 
 ```sh

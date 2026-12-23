@@ -1,4 +1,4 @@
-use super::{bulk, edit_plan, transition_plan};
+use super::{bulk, delete_plan, edit_plan, transition_plan};
 use crate::{Cli, Failure, Profile, Result, emit};
 use clap::Args;
 use jira::cloud::{
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub enum Operation<'a> {
+    Delete,
     Assign(Option<&'a str>),
     Edit(&'a Value),
     Transition(Option<std::num::NonZeroU64>, Option<&'a str>),
@@ -145,6 +146,7 @@ async fn remaining(
 impl Options {
     pub async fn run(&self, cli: &Cli, p: &Profile, operation: Operation<'_>) -> Result<()> {
         let op = match operation {
+            Operation::Delete => "delete",
             Operation::Assign(_) => "assign",
             Operation::Transition(..) => "transition",
             Operation::Edit(body) => {
@@ -191,7 +193,7 @@ impl Options {
         let server = dc.then(|| ServerClient::new(client.clone()));
         let db = Plans::open()?;
         if let Some(jql) = &self.jql {
-            let (ids, keys) = bulk::targets(
+            let (mut ids, keys) = bulk::targets(
                 &cloud,
                 server.as_ref(),
                 jql,
@@ -199,6 +201,9 @@ impl Options {
             )
             .await?;
             let changes = match operation {
+                Operation::Delete => {
+                    delete_plan::prepare(&cloud, server.as_ref(), &mut ids, &keys).await?
+                }
                 Operation::Transition(id, to) => {
                     transition_plan::prepare(&client, dc, &ids, &keys, id, to).await?
                 }
@@ -230,6 +235,20 @@ impl Options {
                 cli.compact,
             );
         }
+        if plan.status == "unconfirmed" {
+            if cli.dry_run {
+                return emit(
+                    &json!({"planId":id,"status":plan.status,"issueIds":plan.ids,"done":plan.done,"unconfirmedIssueId":plan.ids.get(plan.done)}),
+                    cli.compact,
+                );
+            }
+            return Err(Failure(
+                6,
+                "CONFLICT",
+                "Deletion unconfirmed. Check Jira before preparing a new plan.".into(),
+            )
+            .into());
+        }
         if !matches!(plan.status.as_str(), "ready" | "tracking" | "submitting") {
             return Err(Failure(
                 6,
@@ -250,6 +269,9 @@ impl Options {
                 &json!({"planId":id,"issueIds":plan.ids,"changes":changes,"done":plan.done,"status":plan.status,"taskId":plan.task}),
                 cli.compact,
             );
+        }
+        if op == "delete" {
+            return delete_plan::apply(cli, p, &db, id, &plan).await;
         }
         let mut checked = None;
         while plan.done < plan.ids.len() {
