@@ -1,0 +1,47 @@
+[package]
+name = "jira-rs-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Jira CLI for Jira Cloud and Data Center"
+
+[lints]
+workspace = true
+
+[dependencies]
+atlassian-text = { path = "../atlassian-text", version = "0.1.0" }
+shlex = "2"
+tempfile = "3"
+toml = "1"
+jaq-core = "3"
+jaq-json = {version = "2",features = ["serde"]}
+jaq-std = "3"
+serde-saphyr = { version = "3", default-features = false, features = ["serialize", "deserialize"] }
+jira.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jira-rs-cli-core.workspace = true
+jira-rs-cli-api.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+reqwest = { version = "0.13", default-features = false, features = ["stream", "multipart"] }
+clap = { version = "4.6", features = ["derive","string"] }
+
+[[bin]]
+name = "jira"
+path = "src/main.rs"
+
+[[bin]]
+name = "jrs"
+path = "src/jrs.rs"
+
+[dependencies.clap_complete]
+features = ["unstable-dynamic"]
+version = "4.6"
+
+[dependencies.rpassword]
+version = "7"
+
+[dependencies.csv]
+version = "1"

@@ -1,0 +1,333 @@
+.Dd December 22, 2026
+.Dt JIRA 1
+.Os
+.Sh NAME
+.Nm jira ,
+.Nm jrs
+.Nd work with Jira Cloud and Data Center
+.Sh SYNOPSIS
+.Nm
+.Op Ar options
+.Ar command
+.Op Ar arguments ...
+.Nm
+.Cm issue
+.Ar action
+.Op Ar key
+.Op Ar options ...
+.Nm
+.Cm api
+.Ar surface group action
+.Op Ar arguments ...
+.Sh DESCRIPTION
+.Nm
+uses the selected profile to communicate directly with Jira.
+.Nm jrs
+runs the same commands under an alternate name.
+Use
+.Fl Fl help
+after a command to list its options.
+.Pp
+For issue lists, the default is a table in a terminal and JSON in a pipe.
+Diagnostics go to standard error.
+.Sh OPTIONS
+.Bl -tag -width "--read-only"
+.It Fl p Ar profile , Fl Fl profile Ar profile
+Select a named profile.
+.It Fl Fl config Ar file
+Read project settings from one file.
+.It Fl Fl no-config
+Ignore saved profiles and project settings for issue requests.
+Use environment variables for the connection.
+.It Fl Fl offline
+Prevent network access.
+Use an explicit issue key and field IDs for offline request previews.
+.It Fl Fl no-input
+Disable interactive selection of issue keys.
+.It Fl Fl read-only
+Block requests that require write confirmation.
+.It Fl Fl dry-run
+Preview a change.
+The CLI can read metadata, issue summaries or current issue values.
+Previews can contain private information.
+.It Fl y , Fl Fl yes
+Confirm a change.
+A read-only profile still blocks writes.
+.It Fl Fl json
+Request JSON output.
+.It Fl Fl compact
+Write JSON without indentation.
+.El
+.Sh COMMANDS
+.Bl -tag -width "capabilities"
+.It Cm init
+Use
+.Fl Fl host Ar url
+to create a user profile.
+Use
+.Fl Fl local
+to create
+.Pa .jira.toml
+in the current directory.
+Optionally set a project and an existing profile name.
+The command does not overwrite a project file.
+Use
+.Fl Fl ci
+to check the host, deployment and authentication variables.
+This check does not change files or contact Jira.
+.It Cm auth , config
+Manage credentials or inspect settings.
+.It Cm migrate
+Preview settings from ankitpokhrel or rvben.
+Select the source interactively or specify
+.Fl Fl from Ar source .
+Outside an interactive terminal, the source is required.
+Use
+.Fl Fl file Ar path
+to override the source path and
+.Fl Fl from-profile Ar name
+to select a named rvben profile.
+Use
+.Fl Fl profile Ar name
+to name the new profile.
+Add
+.Fl Fl yes
+to save it without changing the active profile or copying credentials.
+On Linux, this CLI and rvben use the same default configuration path.
+If the paths match, migration stops with exit status 12.
+Set
+.Ev JIRA_CONFIG_DIR
+to a separate directory for the import and later commands.
+Existing plans stay in their original directory.
+.It Cm doctor
+Check local settings, server access and authentication.
+Use
+.Fl Fl offline
+for local checks only or
+.Fl Fl check Cm server | authentication
+to select one network check.
+The JSON report goes to standard output even on failure.
+The first failure sets the exit status.
+.Fl Fl strict
+returns 12 for warnings alone.
+.Fl Fl report
+omits the user name, Jira version and backup path.
+Use
+.Fl Fl fix
+to preview a local field cache repair without contacting Jira.
+Add
+.Fl Fl yes
+to save a backup of a corrupt cache and replace it with an empty database.
+.Fl Fl dry-run
+prevents changes even with confirmation.
+.It Cm query
+List or view effective local queries.
+Use
+.Cm set Ar name jql
+or
+.Cm remove Ar name
+to change the user configuration.
+Project queries take precedence.
+.It Cm filter
+List visible Cloud filters or Data Center favourites.
+Use a numeric ID for view, edit and delete.
+Create requires
+.Fl Fl name
+and
+.Fl Fl jql .
+Cloud uses the default sharing scope.
+Edit accepts a name, JQL or description.
+A Cloud edit reads the current name if you omit it.
+Preview writes with
+.Fl Fl dry-run
+and confirm with
+.Fl Fl yes .
+.It Cm issue
+List, view, create, edit, assign, transition, move or delete issues.
+For list, select one of
+.Fl Fl query Ar local-name ,
+.Fl Fl filter Ar id-or-name
+or
+.Fl Fl jql Ar expression .
+Define local queries in [issue.queries].
+Filter names require an online lookup and an exact match.
+Data Center checks favourites only.
+Use a numeric filter ID to resolve duplicate names or preview JQL offline.
+Use
+.Fl Fl open
+with view or list to open an issue or search in the browser.
+With create, the browser opens after the issue and attachments are saved.
+A dry run never opens the browser.
+In an interactive terminal, creation asks for missing required fields.
+Online previews can read project metadata.
+Use
+.Fl Fl no-input
+to skip these questions.
+Writes still require
+.Fl Fl yes .
+For creation, select a built-in or configured template with
+.Fl Fl template Ar name .
+Repeat
+.Fl Fl var Ar NAME=VALUE
+to supply variables.
+Input fields and explicit flags override the template.
+For creation and editing, use
+.Fl Fl editor
+to edit the YAML summary and Markdown description in
+.Ev VISUAL
+or
+.Ev EDITOR .
+On Data Center, use
+.Fl Fl description-format Cm wiki
+or
+.Fl Fl description-format Cm plain
+to edit the original string directly.
+In Markdown, preserve ADF and wiki markers.
+Removing a marker requires
+.Fl Fl allow-lossy
+on edit.
+If the issue changes during editing, review the saved draft.
+Use
+.Cm issue attach
+to upload files.
+For Markdown images, use
+.Fl Fl upload-assets
+with
+.Fl Fl description-file
+on creation or
+.Fl Fl body-file
+on a comment.
+Review the local files with
+.Fl Fl dry-run
+before you confirm.
+Use
+.Cm issue transitions
+to find available transition IDs.
+.It Cm status
+Show the current branch and its issue keys.
+Use
+.Cm issue start
+to create a local branch or
+.Cm issue checkout
+to select an existing branch.
+Use an explicit key or
+.Fl Fl from-branch
+for changes.
+.It Cm plan
+Inspect saved deletion, transition, edit, assignment and move plans.
+Use
+.Cm issue delete Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review a deletion plan.
+Select all subtasks explicitly.
+The CLI checks subtask relationships again.
+It deletes children before parents.
+An unconfirmed deletion stops the plan without a retry.
+For transitions, select a destination status with
+.Fl Fl to Ar STATUS
+or a transition with
+.Fl Fl id Ar ID .
+Review a saved plan with
+.Cm issue transition Fl Fl apply-plan Ar ID Fl Fl dry-run .
+A plan expires after 24 hours.
+Use
+.Cm issue move Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review a move plan.
+Use
+.Cm issue assign Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review an assignment plan.
+For edits, check the strategy and reason with
+.Cm issue edit Fl Fl apply-plan Ar ID Fl Fl dry-run
+before approval.
+If recovery returns a replacement ID, confirm the new plan separately.
+.It Cm field , cache
+Inspect Jira fields and manage cached metadata.
+.It Cm alias
+Inspect aliases or manage global definitions.
+.It Cm capabilities , schema
+Inspect available APIs and command flags without a connection.
+Use
+.Cm schema issue create
+or
+.Cm schema issue edit
+for static CLI arguments.
+Add
+.Fl Fl live
+to read Jira field metadata in jiraFields.
+For creation, specify
+.Fl Fl project Ar project
+and
+.Fl Fl type Ar name-or-id
+or configure defaults.
+For edits, supply an issue key or ID.
+.It Cm api
+Run one SDK operation or supply a relative request path.
+A generated operation returns one response by default.
+Use
+.Fl Fl all
+to request all items when the command supports pagination.
+.It Cm completion
+Use
+.Cm install , status
+or
+.Cm uninstall
+with
+.Fl Fl shell Ar shell
+to manage user completion files for both command names.
+Use
+.Fl Fl activate
+with Bash to load completions from .bashrc.
+To print a script, supply the shell name and optionally
+.Fl Fl dynamic
+for API operations and flags.
+.It Cm version
+Show the CLI version, SDK version and operation count.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width "JIRA_CONFIG_DIR"
+.It Ev JIRA_CONFIG_DIR
+Directory for config.toml and state.db.
+.It Ev JIRA_CACHE_DIR
+Directory for cache.db.
+.It Ev JIRA_NO_COMPLETION
+Set to 1 to skip automatic completion setup.
+.It Ev JIRA_PROFILE
+Name of the selected profile.
+.It Ev JIRA_HOST
+Base URL of the Jira site.
+.It Ev JIRA_TYPE
+Deployment type, either cloud or dc.
+.It Ev JIRA_EMAIL , JIRA_API_TOKEN
+Cloud authentication for CI.
+.It Ev JIRA_PAT
+Data Center personal access token.
+.It Ev JIRA_USERNAME , JIRA_PASSWORD
+Data Center basic authentication.
+.It Ev JIRA_PROJECT
+Default project key.
+.El
+.Sh FILES
+.Bl -tag -width ".jira.toml"
+.It Pa .jira.toml
+Project settings from the repository root to the working directory.
+Outside a repository, the CLI checks only the working directory.
+.El
+.Sh EXIT STATUS
+Zero indicates command success.
+Inspect the result status for pending tasks and plans that require confirmation.
+Code 4 indicates a permission or policy error.
+Code 10 indicates a partial change.
+Check Jira before you repeat the request.
+Code 13 indicates missing confirmation.
+Code 14 indicates an unsupported operation.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+jira schema cloud issues get
+jira schema issue create --project OPS --type Bug --live
+jira schema issue edit OPS-42 --live
+jira issue list --project OPS --limit 20 --json
+jira issue edit OPS-42 --add labels=triage --dry-run
+jira issue attach OPS-42 --attach report.pdf --dry-run
+jira issue move OPS-42 --project QA --type 10002 --dry-run
+.Ed
+.Sh SEE ALSO
+.Lk https://github.com/MrRefactoring/jira-cli "Jira CLI documentation"

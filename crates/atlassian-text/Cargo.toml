@@ -1,0 +1,15 @@
+[package]
+name = "atlassian-text"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Convert Markdown to Atlassian Document Format and Jira wiki markup"
+
+[lints]
+workspace = true
+
+[dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde_json.workspace = true

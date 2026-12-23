@@ -5,3 +5,554 @@ A command-line client for Jira Cloud and Data Center built on [jira.rs](https://
 This project is in development. No packages have been released. The current `jira-cli` crate and the Homebrew Core formula of the same name belong to other projects.
 
 [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [License](LICENSE)
+
+## Build and explore
+
+Use Rust 1.91 or later. Read the [manual page](docs/man/jira.1) with `man ./docs/man/jira.1`. These examples do not contact Jira.
+
+```sh
+cargo build --release --locked --bins
+target/release/jira capabilities
+target/release/jira schema search issues
+target/release/jrs api cloud issues get --help
+target/release/jira api cloud issues get DEMO-1 --fields summary,status --dry-run
+target/release/jira issue create --project DEMO --type Task --summary "First issue" --dry-run
+target/release/jira issue list --assignee @me --status "To Do,Done" --print-jql
+```
+
+The generated catalog covers 1,533 operations across 11 surfaces in [jira 0.6.0](https://crates.io/crates/jira/0.6.0). Each command builds a typed SDK request. This count measures catalog coverage. Offline tests build every operation with sample arguments and check its HTTP method and path. They do not validate business rules or permissions on a Jira site. Only a subset of operations has been tested against live Jira.
+
+Use `jira init --profile demo --type dc --host https://jira.example.org --project DEMO --read-only` for a read-only Data Center profile. Use `jira doctor -p demo` to check the connection. For headless environments set `JIRA_HOST` and `JIRA_TYPE` (`cloud` or `dc`). Supply credentials only to the intended process and site. Never put tokens in arguments, TOML or a project repository.
+
+High-level lists default to 100 issues. Set a project or JQL filter, or the CLI searches issues assigned to the current user. Use `--all` for all pages or `--limit` and `--offset` for a window. Use `--page-size` to tune API requests. Use `--ndjson` to process issues as they arrive. Low-level API commands fetch a single response. Inspect a change with `--dry-run` before using `--yes`.
+
+## Set up a project or CI job
+
+Use `jira init --local` in the directory that needs project settings. Preview the file first.
+
+```sh
+jira init --local --project OPS --dry-run
+jira init --local --project OPS
+```
+
+The command creates `.jira.toml` in the current directory and refuses to replace an existing file. With no settings, it creates an empty `[issue]` section. Add `--profile demo` only if each user of this file has a profile named `demo`. The file contains no host, email or credentials. The command leaves the active user profile unchanged.
+
+For CI, inject the environment variables for one authentication method into the process. Set `JIRA_HOST` and unset `JIRA_PROFILE`. The default deployment is Cloud. Optionally set `JIRA_PROJECT` to a project key or ID.
+
+| Deployment | Authentication | Required variables |
+| --- | --- | --- |
+| `JIRA_TYPE=cloud` | API token | `JIRA_EMAIL` and `JIRA_API_TOKEN` |
+| `JIRA_TYPE=dc` | Personal access token | `JIRA_PAT` |
+| `JIRA_TYPE=dc` | Basic | `JIRA_USERNAME` and `JIRA_PASSWORD` |
+
+```sh
+jira init --ci
+jira doctor --no-config --check authentication --report
+```
+
+The first command validates the environment without reading profiles, writing files or contacting Jira. It rejects missing, empty or conflicting credentials. The second command contacts Jira to verify the identity. Use `--no-config` on subsequent CI requests to keep them independent of saved settings.
+
+## Import a profile from another Jira CLI
+
+Run `jira migrate` in an interactive terminal to find both clients. If both files exist, choose a source by number. If only one exists, the CLI selects it. In CI, JSON output, a pipe or a non-interactive session, specify `--from`.
+
+| Source | Standard file | Imported settings |
+| --- | --- | --- |
+| [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/internal/config/generator.go) | `~/.config/.jira/.config.yml` | Server URL, installation type, Cloud login and project key |
+| [rvben v0.4.25](https://github.com/rvben/jira-cli/blob/v0.4.25/src/config.rs) | `~/.config/jira/config.toml` | Host, Cloud email, API version (2 for Data Center, 3 for Cloud) and read-only setting |
+
+The search uses `XDG_CONFIG_HOME` when set. On Windows, the rvben path starts at `%APPDATA%`. For ankitpokhrel, `JIRA_CONFIG_FILE` takes precedence over the standard path. Use `--from` with `--file PATH` for a custom file.
+
+### Linux users of rvben
+
+Both clients default to `$XDG_CONFIG_HOME/jira/config.toml` on Linux, usually `~/.config/jira/config.toml`. If the source and destination resolve to the same file, migration stops with exit code 12. Choose a separate directory for this CLI before importing. Keep `XDG_CONFIG_HOME` unchanged so the CLI can find the source.
+
+```sh
+export JIRA_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/jira-rs-cli"
+jira config path
+jira migrate --from rvben
+jira migrate --from rvben --yes
+jira auth list
+```
+
+Keep `JIRA_CONFIG_DIR` set in later shells and CI jobs. It selects the directory for both `config.toml` and `state.db`. Existing plans stay in their original directory. Migration does not move them.
+
+### Select the source and target profiles
+
+```sh
+jira migrate --from ankitpokhrel
+jira migrate --from rvben --from-profile work --profile team
+jira migrate --from rvben --from-profile work --profile team --yes
+jira auth login --profile team
+```
+
+By default, the command previews the import. Check the host and deployment before adding `--yes`. The CLI reads the active rvben profile or its default if none is active. The destination name defaults to the source CLI name. The import leaves your active profile unchanged and refuses to replace an existing profile or source file.
+
+Tokens, passwords, client certificates, aliases and credential store entries stay with the original client. Authenticate separately. Use `--read-only` to restrict the new profile.
+
+## Diagnose a profile
+
+```sh
+jira doctor -p demo
+jira doctor -p demo --offline
+jira doctor --check server
+jira doctor --check authentication
+jira doctor --strict --report > doctor.json
+```
+
+The CLI checks the configuration files and selected profile first. A valid profile lets it check the server and the signed-in user independently. A failed server check does not prevent the identity check. Use `--offline` to skip both the credential store and network requests. Use `--check` to select one network check.
+
+Read the JSON report on stdout even if the command fails. Each entry in `checks` has a status of `ok`, `warning`, `error` or `skipped`. The first error determines the exit code and the diagnostic on stderr. Invalid settings in another saved profile produce a warning. With `--strict`, warnings alone return exit code 12. Use `--report` to omit the display name and Jira version before sharing the output.
+
+### Repair the field cache
+
+A regular `jira doctor` run checks the field cache without deleting expired entries. Use `--fix` to work only on the local field cache. This mode does not need a profile or contact Jira.
+
+```sh
+jira doctor --fix
+jira doctor --fix --yes
+```
+
+The first command shows the plan if the cache is corrupt. The second checks the cache again, saves the original as `cache.db.*.bak` in the same directory and replaces it with an empty database. The next field lookup can fetch fresh data. The backup can contain private field metadata. The CLI prints the backup path unless you use `--report`.
+
+A missing or healthy cache needs no action. The CLI stops if it encounters an active cache lock, a SQLite journal or an access error. Close other cache users before retrying. `--dry-run` prevents changes even with `--yes`. Repair leaves profiles, credentials and `state.db` untouched.
+
+## Inspect issue fields
+
+Use the static schema to find command arguments without loading a profile or connecting to Jira.
+
+```sh
+jira schema issue create
+jira schema issue edit
+```
+
+Add `--live` to read Jira metadata for the selected account. These examples use read-only requests on Cloud and Data Center.
+
+```sh
+jira schema issue create --project OPS --type Bug --live
+jira schema issue edit OPS-42 --live
+jira schema issue create --project OPS --type 10001 --live | jq '.jiraFields | map_values(select(.required == true))'
+```
+
+The `fields` array describes CLI arguments. The live response also contains `jiraFields`, keyed by Jira field ID. For example, read `.jiraFields.summary.required`, `.jiraFields.labels.operations` or `.jiraFields.customfield_10016.allowedValues`. Jira can omit properties. A missing list of allowed values does not imply that any value is valid.
+
+For creation, the CLI uses the configured default project and issue type when you omit the flags. A numeric type ID skips the name lookup. Use an ID if multiple types have the same name. For edits, supply an issue key or ID. The response describes fields for that issue and can contain private values. The CLI does not cache these responses.
+
+## Issue list comparison
+
+These results compare the list commands in [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/releases/tag/v1.7.0), [rvben v0.4.25](https://github.com/rvben/jira-cli/tree/v0.4.25) and this development version. A dash means the reviewed command does not offer that feature. Planned features are marked explicitly.
+
+| Feature | ankitpokhrel | rvben | This CLI |
+| --- | --- | --- | --- |
+| Default limit | 100 | 50 | 100 |
+| Maximum results | 100 | All with `--all` | All with `--all` |
+| Fetch all pages | — | Yes | Yes |
+| Cloud cursor traversal | — | Yes | Yes |
+| Data Center offset | Yes | Yes | Yes |
+| Independent page size | — | — | Yes |
+| Incremental output across pages | — | — | NDJSON |
+| Interactive TUI | Yes | Yes | Planned |
+| Default in pipes | Plain text | JSON | JSON |
+| JSON | Yes | Yes | Yes |
+| CSV | Yes | — | Yes |
+| NDJSON | — | — | Yes |
+| Built-in jq filters | — | — | Yes |
+
+## Project settings and aliases
+
+The CLI reads `.jira.toml` from the nearest Git root through the working directory. Closer settings override inherited values. Outside Git, it reads only the working directory. Pass `--config PATH` before a command to use one project file. Use `--no-config` with environment credentials to run issue commands without saved settings.
+
+```toml
+project = "DEMO"
+
+[issue]
+default_type = "Task"
+fields = ["@default"]
+
+[issue.queries]
+mine = "assignee = currentUser()"
+
+[fields.aliases]
+points = "customfield_10016"
+
+[fields.presets]
+sprint = ["key", "summary", "points", "status"]
+
+[aliases]
+bugs = "issue list --type Bug --limit 50"
+show = "issue view $1"
+mine = "bugs --assignee @me $@"
+```
+
+Project files can select an existing profile. They cannot set a host, credentials or a read-only policy. An alias expands into CLI arguments. It cannot run a shell, replace a built-in command or supply `--yes`. Pass confirmation yourself. Project aliases cannot switch branches, manage credentials, change global settings, clear local data or set output file paths. Use `jira alias set mine 'issue list --assignee @me'` to save a global alias. Inspect aliases with `jira alias list` or `jira alias view mine`. Use `jira alias remove mine` to delete a global alias.
+
+```sh
+jira bugs --limit 10 --fields @sprint
+jira show DEMO-1 --fields @detailed --exclude-fields description
+jira issue list --fields @minimal --add-fields priority
+```
+
+## Reuse a search
+
+Define local queries in `[issue.queries]` in `config.toml` or `.jira.toml`. A project query overrides a user query with the same name. Choose one source per search. Each replaces the default JQL and default project. Add `--project` to restrict the search explicitly.
+
+```sh
+jira issue list --query mine --unresolved --print-jql
+jira issue list --filter 12345 --project OPS
+jira issue list --filter "My issues" --open
+jira issue list -q 'project = OPS ORDER BY updated DESC'
+```
+
+A numeric filter ID produces `filter = 12345` without a lookup. A name requires a Jira request even with `--print-jql` or `--dry-run`. Cloud checks all search pages for an exact, case-sensitive match. Data Center checks favourites only. If several IDs match, choose one in the terminal or pass `--filter ID` in scripts. For an offline preview, use `--offline --print-jql` with a local query, an ID or raw JQL.
+
+### Manage local queries
+
+`list` and `view` show the effective queries after project overrides. `set` and `remove` change only the user configuration. Use `--dry-run` to preview a change. A project override stays active until you change the project file.
+
+```sh
+jira query set assigned 'assignee = currentUser()'
+jira query list
+jira query view assigned
+jira issue list --query assigned --unresolved
+jira query remove assigned
+```
+
+### Manage Jira filters
+
+`filter list` returns up to 100 visible filters in Cloud or 100 favourites in Data Center by default. Use `--all` for the full list. Use a numeric ID for `view`, `edit` and `delete`, including filters outside your Data Center favourites.
+
+```sh
+jira filter list --limit 20
+jira filter view 12345
+jira filter create --name "Open OPS" --jql 'project = OPS AND resolution IS EMPTY' --dry-run
+jira filter edit 12345 --description "Open operations issues" --dry-run
+jira filter delete 12345 --dry-run
+```
+
+Review each preview before you replace `--dry-run` with `--yes`. [Cloud uses the default sharing scope](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-filters/) when you create a filter. Check that setting first. Changes to a shared filter can affect other users.
+
+Use `--name`, `--jql` or `--description` to edit a filter. Cloud requires a name. If you omit it, the CLI reads the current name from Jira even during a preview. Supply the current name explicitly for an offline preview. The CLI does not send ownership or permission fields.
+
+## Filter and format issues
+
+`--jq` runs once on the selected collection. `--jq-each` runs on each issue as pages arrive. Both receive Jira issue objects before field normalization. Filters cannot read the process environment or load files. Select only the fields your filter needs.
+
+```sh
+jira issue list --project DEMO --all --jq 'group_by(.fields.status.name) | map(length)'
+jira issue list --project DEMO --all --jq-each '.key' -r
+jira issue list --jq-each '{key, summary: .fields.summary}' --columns key,summary --csv
+jira issue list --yaml --with-meta
+```
+
+For CSV and TSV, specify `--columns` when objects have different keys. Otherwise the first filtered object sets the columns. Use `--meta-file PATH` to write metadata to a new file. JSON and YAML support a `data` and `meta` envelope. NDJSON appends a final metadata record with `--with-meta`.
+
+## Open Jira in a browser
+
+```sh
+jira issue view OPS-42 --open
+jira issue list --project OPS --unresolved --open
+jira issue create --project OPS --type Task --summary "Check login" --open --dry-run
+```
+
+With `--open`, view opens the issue and list opens the search with the same JQL. The CLI returns the browser URL for these two commands. A dry run shows the intended action without starting the browser.
+
+On creation, replace `--dry-run` with `--yes` after review. The CLI creates the issue through the API and waits for attachments and description updates before it asks the system browser to open the saved issue. If the browser launcher fails, the CLI exits with code 10 and reports the issue URL. Open the link manually. Do not repeat creation.
+
+## Answer required fields in a terminal
+
+```sh
+jira issue create --project OPS --dry-run
+```
+
+With a configured Jira site, the CLI reads the available issue types and required fields for your project. Select a type by number or pass `--type`. The CLI skips supplied fields and Jira defaults. Select allowed values by number, enter a comma-separated selection for multiple values, or supply JSON when requested. A blank answer cancels creation. Prompts go to stderr.
+
+A preview can read metadata but cannot create an issue. Use `--yes` for a write. Each run collects its own answers. Offline previews and previews without a configured site ask only for a missing project, issue type or summary. Jira can require more fields when you submit.
+
+The CLI skips these questions in CI, with `--json`, `--compact` or `--no-input`, or when any standard stream is redirected. For scripts, pass required values with flags or `--input`.
+
+## Create issues from templates
+
+Choose `bug`, `task` or `story` for a built-in issue type and Markdown outline. Supply the summary yourself or use the editor.
+
+```sh
+jira issue create --project OPS --template bug --summary "Checkout timeout" --editor --dry-run
+```
+
+Define a named template in your user `config.toml` or in a repository's `.jira.toml`. A closer definition replaces the entire template of the same name. Use `--no-config` for built-ins only.
+
+```toml
+[issue.templates.regression]
+type = "Bug"
+summary = "Regression in {{component}}"
+description = """
+## Steps to reproduce
+
+{{steps}}
+"""
+priority = "High"
+labels = ["regression", "{{component}}"]
+```
+
+```sh
+jira issue create --project OPS --template regression \
+  --var component=checkout --var 'steps=Submit an expired card' --dry-run
+```
+
+Only the five fields above are valid in a template. Choose the project separately. Templates cannot set the assignee, run commands or read files. Variables come from `--var` and expand once. Names accept ASCII letters, digits, hyphens and underscores. Values in the description can contain Markdown. Missing required variables and duplicate assignments stop the command.
+
+A template fills missing fields and takes precedence over the default issue type. Values in `--input` override the template. Explicit field flags override the input. The editor runs last. Check the final project, issue type and fields before using `--yes`.
+
+## Write descriptions and comments
+
+New descriptions and comments accept Markdown by default. The CLI converts the text to [Atlassian Document Format](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/) for Cloud and Jira wiki markup for Data Center. Check your [Data Center renderer settings](https://confluence.atlassian.com/servicemanagementserver103/editing-and-collaborating-on-issues-1488596917.html) before you rely on rich text.
+
+```sh
+jira issue create --project OPS --type Task --summary "Test checkout" --description "**Steps** and expected results" --dry-run
+jira issue comment OPS-42 --body "Ready for **review**" --dry-run
+jira issue comment OPS-42 --format plain --body "Keep the * symbols" --dry-run
+```
+
+Use `--description-format` with `issue create` or `--format` with `issue comment`. Choose `markdown`, `plain`, `adf` (Cloud) or `wiki` (Data Center). Supply ADF as a JSON document with version 1. Data Center receives plain text directly. Its configured renderer can still interpret markup.
+
+The converter supports headings, paragraphs, emphasis, links, lists, quotes, rules and code. Unsupported structures such as HTML and tables stop the command before submission. No external images are fetched. Use `--input` for native issue JSON. These conversion flags apply to new content only.
+
+### Edit Cloud and Data Center issues in a text editor
+
+```sh
+export VISUAL="code --wait"
+jira issue create --project OPS --type Task --editor --dry-run
+jira issue edit OPS-42 --editor --dry-run
+```
+
+Set `VISUAL` or `EDITOR` to a command that waits for the file to close. Edit `summary` in the YAML header and the description in Markdown. Other fields come from the request. The editor runs last. Use `--yes` for a write. Each run opens a new draft, including after a preview.
+
+Keep code spans such as `jira-adf:1:mention` intact. They represent original ADF content, including mentions, smart links, media and blocks that cannot round-trip through Markdown. Keep block markers in separate paragraphs. Removing a marker requires `--allow-lossy`. Duplicate or unknown markers stop the edit. Use `--upload-assets` separately.
+
+On Data Center, the default Markdown editor converts common wiki headings, emphasis, links and simple lists. A marker such as `jira-wiki:1` protects a macro or any block that cannot be converted back exactly. A marker can cover the entire description if the boundaries are ambiguous. Keep it in its own paragraph. The CLI checks the round trip before opening the editor.
+
+Choose the mode for the field's [configured renderer](https://confluence.atlassian.com/adminjiraserver0907/configuring-renderers-1224781429.html). The CLI does not detect it automatically. Both native modes expose the original string directly, without marker protection or Markdown conversion.
+
+```sh
+jira issue edit OPS-42 --editor --description-format wiki --dry-run
+jira issue edit OPS-42 --editor --description-format plain --dry-run
+```
+
+Editing an existing issue reads Jira even for a preview. An unchanged draft with no other changes sends no update. Before writing, the CLI reads the issue again. If it detects a conflict, it exits with code 6. This check cannot prevent changes between the last read and the write. On failure, review the local draft at the reported path. Reopen the issue and copy your edits into the fresh draft without copying old markers. Delete the saved draft when finished.
+
+### Upload Markdown images
+
+Use `--description-file` for a new issue or `--body-file` for a comment. A document can contain Markdown such as `![Response time](images/chart.png)`. Add `--upload-assets` explicitly to include the image.
+
+```sh
+jira issue create --project OPS --type Task --summary "Latency" --description-file report.md --upload-assets --dry-run
+jira issue comment OPS-42 --body-file report.md --upload-assets --dry-run
+```
+
+Review the filenames and sizes before replacing `--dry-run` with `--yes`. The CLI resolves relative paths inside the document directory. Inline Markdown uses the current directory. External URLs, absolute paths, parent traversal and symbolic links in image paths stop the command. Repeated references share one upload. Give different files distinct filenames.
+
+Cloud uses the alternative text as a link to the attachment. An empty label uses the filename. The preview uses `attachment:filename` until Jira assigns an ID. For new issues, the CLI saves the text, uploads the files, then checks the description before adding links. The preview shows the final description under `afterUpload`. A detected concurrent edit stops the update. The read and update are separate requests. For comments, the CLI uploads files before it submits the text.
+
+Data Center uses the inline wiki form `!chart.png!`. Check that the field uses the wiki renderer. After a partial failure, inspect the issue and attachments before retrying.
+
+## Attach files
+
+Use one `--attach` per file. Use `--attach -` for standard input. The CLI sends all files in one multipart request.
+
+```sh
+jira issue attach OPS-42 --attach report.pdf --attach chart.png --dry-run
+jira issue create --project OPS --type Task --summary "Review report" --attach report.pdf --dry-run
+printf 'test log' | jira issue attach OPS-42 --attach - --stdin-name test.log --yes
+```
+
+The preview shows filenames and local sizes. It leaves standard input unread. Before a live change, the CLI checks Jira's attachment settings and the per-file limit. It streams regular files and uses a temporary file to measure standard input. Use a separate source for `--input` when standard input supplies an attachment.
+
+For `issue create` or `issue edit`, Jira saves the issue before it accepts the upload. If the upload fails, exit code 10 and the issue key identify the partial change. Inspect the issue first. Use `issue attach` for missing files only.
+
+## Git context
+
+On `feature/OPS-42-login`, `jira issue view` reads OPS-42. An explicit key always takes precedence. Use uppercase project keys in the branch name. When the branch contains multiple keys, select one in the terminal. In CI, JSON output or `--no-input` mode, pass the desired key explicitly.
+
+Changes require a key or `--from-branch`. The `--yes` flag confirms a change after target selection.
+
+```sh
+jira issue view
+jira issue edit --from-branch --add labels=triage --dry-run
+jira issue move --from-branch --project OPS --type 10002 --dry-run
+```
+
+Use `jira status` to list the branch and its issue keys locally. Use `jira issue start OPS-42` to create a branch from HEAD. The default name is `feature/OPS-42-login-form` for a summary of “Login Form”. The CLI reads the Jira summary even in preview mode and uses up to 48 characters of its lowercase slug. Use `--branch feature/OPS-42` or set `branch_format = "feature/{key}"` under `[git]` to keep summaries out of branch names and work offline.
+
+```sh
+jira issue start OPS-42 --dry-run
+jira issue start OPS-42 --transition 11 --yes
+jira issue checkout OPS-42
+jira issue checkout OPS-42 --branch feature/OPS-42-login-form
+```
+
+`checkout` only switches to existing local branches. Both commands skip Git hooks and never push. To change the workflow status after a successful switch, supply both `--transition ID` and `--yes`. If the transition fails, the new branch remains checked out. Check the issue status before retrying.
+
+## Workflow, assignment and deletion
+
+```sh
+jira issue transitions OPS-42
+jira issue transition OPS-42 --id 31 --dry-run
+jira issue assign OPS-42 --user @me --dry-run
+jira issue delete OPS-42 --dry-run
+```
+
+Choose the transition ID from the workflow for this issue. For assignment, pass a Cloud account ID or a Data Center username. The value `@me` requires an online identity lookup even during preview. Deleting subtasks requires `--delete-subtasks`. Review the request and replace `--dry-run` with `--yes` to submit a change.
+
+## Edit and move issues
+
+Use `--field` for a named value and `--field-json` for an exact JSON value. Pass a field ID when the name is ambiguous. Use `--add` and `--remove` for native Jira operations. Only use `--read-modify-write` if the field requires replacing a collection. Concurrent changes to the collection can be lost.
+
+```sh
+jira issue edit QA-1 --add labels=triage --remove labels=stale --dry-run
+jira issue edit QA-1 --field-json 'customfield_10042=5' --clear priority --dry-run
+jira issue move QA-1 --project OPS --type 10002 --dry-run
+jira issue move QA-1 --project OPS --type 10002 --yes
+```
+
+Cloud uses [Bulk Move](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-bulk-operations/). Supply the destination issue type ID. For a subtask destination, add `--parent OPS-3`. The preview shows `inferSubtaskTypeDefault: false` by default. Jira may require manual subtask mapping. Add `--include-subtasks` only if Jira can move the subtasks and choose their destination type.
+
+The CLI submits once and polls for up to two minutes. Use `--no-wait` to return the task ID immediately. Check the task after an interruption with `jira api cloud issue-bulk-operations get-bulk-operation-progress --task-id 321`. A timeout leaves the task running on Jira. A completed task with failed or inaccessible issues returns a nonzero exit code. Data Center returns `UNSUPPORTED` and a link to the issue for manual transfer.
+
+### Delete only the selected issues
+
+```sh
+jira issue delete --jql 'key in (QA-1, QA-2)' --all --dry-run
+jira issue delete --jql 'key in (QA-1, QA-2)' --all
+jira issue delete --apply-plan PLAN_ID --dry-run
+```
+
+The first command previews the selection. The second saves the exact IDs and subtask relationships for 24 hours. Review the saved plan before using `jira issue delete --apply-plan PLAN_ID --yes`. Deletion is irreversible.
+
+Select every subtask explicitly. A missing child, including one excluded by `--limit`, stops the entire plan. The CLI lists the missing children reported by Jira. Before applying the plan it checks the remaining relationships again. An incomplete response or a changed relationship stops the run before the first pending deletion.
+
+Cloud and Data Center delete issues individually, children before parents. Each request sets `deleteSubtasks=false` to prevent cascading deletes. The single-issue flag `--delete-subtasks` is unavailable for plans. The CLI records each confirmed deletion. If the result is uncertain, it stops without retrying. Inspect `--apply-plan PLAN_ID --dry-run` and check Jira before preparing a new plan. A missing issue can also indicate lost access. Completed deletions cannot be rolled back.
+
+### Transition issues by destination or ID
+
+```sh
+jira issue transition QA-1 --to Done --dry-run
+jira issue transition --jql 'project = QA ORDER BY key' --to Done --limit 25
+jira issue transition --apply-plan PLAN_ID --dry-run
+jira issue transition --apply-plan PLAN_ID --yes
+```
+
+Use `--to` for the destination status name or `--id` for a transition ID. For example, a transition named **Resolve** can lead to **Done**. Name matching ignores case and requires a connection. Use `--all` instead of `--limit` to select all matches.
+
+The CLI saves the issue IDs, transition IDs and destination status IDs for 24 hours. Cloud groups issues by workflow and uses Bulk Transition. Data Center reads the transitions of each issue and applies them sequentially. Different workflows can use different transition IDs to reach the same status. Missing or ambiguous transitions, conflicting destination IDs and required fields without defaults stop planning. Check the reported issue keys before trying again.
+
+Before submission the CLI checks the remaining transitions against the saved IDs. A workflow can still change after this check. Resume an interrupted run with the same plan ID. The CLI polls a known Cloud task or checks the current status before continuing. A matching status confirms the destination only. It cannot prove which action produced it. Review any replacement plan before approving it.
+
+### Edit issues by JQL
+
+```sh
+jira issue edit --jql 'project = QA ORDER BY key' --limit 25 --priority High --add labels=triage
+jira issue edit --apply-plan PLAN_ID --dry-run
+jira issue edit --apply-plan PLAN_ID --yes
+```
+
+The first command saves the exact IDs and changes for 24 hours. Replace `PLAN_ID` with the returned ID. Use `--all` instead of `--limit` to include all matches. A preview with `--jql --dry-run` does not save a plan. Check `changes.strategy`, `changes.reason` and `changes.payload` before approval.
+
+Cloud checks [Bulk Edit](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-bulk-operations/) metadata for supported mappings. These include summary, priority, issue type, assignee, reporter, labels and components. The CLI uses `bulk` only if all changes can use the same mapping for all selected IDs. Other fields, unavailable options and mixed collection operations select `sequential` for the whole plan. Data Center always uses `sequential`. A failed metadata request stops planning. The CLI never switches strategy after submission.
+
+Use field flags or a JSON document with `fields` and `update` operations (`set`, `add`, `remove`). The editor and read-modify-write require a single issue. Plans exclude attachments, comments, worklogs and issue links. Do not pass changes again with `--apply-plan`. The CLI stops on error. To resume, use the same plan ID. The CLI checks a known Cloud task or reads the affected fields before continuing an interrupted write. If Jira omits a required field, recovery stops. If the result is uncertain, review the remaining IDs and confirm the replacement plan separately.
+
+### Assign issues by JQL
+
+```sh
+jira issue assign --jql 'project = QA AND assignee is EMPTY ORDER BY key' --user @me --limit 25
+jira issue assign --apply-plan PLAN_ID --dry-run
+jira issue assign --apply-plan PLAN_ID --yes
+```
+
+Choose a Cloud account ID, a Data Center username or `@me`. Use `--all` instead of `--limit` to include all matches. The first command saves the exact issue IDs and assignee for 24 hours. Add `--dry-run` to preview without saving. Review the saved plan before applying it with the same site, profile and account. Applying the plan does not run the query again.
+
+Cloud sends Bulk Edit requests for up to 1,000 IDs at a time and verifies the IDs in the task result. Data Center assigns one issue at a time and saves progress after each success. Both stop on failure. To resume, run the same apply command. The CLI polls a known Cloud task or reads the current assignee for an uncertain write. A matching assignee counts as complete. If an uncertain result does not match, inspect the replacement plan and confirm that the original operation stopped before approving its new ID.
+
+### Plan a Cloud move by JQL
+
+```sh
+jira issue move --jql 'project = QA ORDER BY key' --limit 50 --project OPS --type 10002
+jira plan
+jira issue move --apply-plan PLAN_ID --dry-run
+jira issue move --apply-plan PLAN_ID --yes
+jira plan --clear PLAN_ID --yes
+```
+
+Replace `PLAN_ID` with the returned `planId`. Use `--all` instead of `--limit` to select every matching issue. The first command saves the exact issue IDs and destination for 24 hours. Adding `--dry-run` to that command previews the selection without saving a plan. Automatic subtask moves are disabled for plans.
+
+Apply with the same site, profile and Cloud account. The CLI uses the saved IDs and sends up to 1,000 per batch. It checks the IDs returned by Jira before starting another batch. A failed check stops the operation. Run the same apply command to resume polling a known task. If a submission loses its task ID, run the same apply command to reconcile the interrupted batch. Add `--dry-run` to preview recovery without changing the saved plan.
+
+The CLI reads the frozen IDs and checks the destination project, issue type and explicit parent. Missing issues stop recovery. If every issue matches, the plan completes. Otherwise the CLI returns `confirmation_required` and a new `planId` for the remaining IDs, including unsubmitted batches. Review this list and apply the **new** ID with `--yes`. The original plan cannot submit again. The CLI rechecks the replacement batch before sending it. Jira can still finish an earlier task after a check, so confirm that the original operation has stopped before approving the new plan.
+
+`state.db` lives beside `config.toml`. It stores the plan locally in SQLite. Protect this directory as user data. The CLI clears change values after successful completion or when it next opens the database after expiration. It keeps IDs and progress until you clear the plan. Clearing a local plan does not cancel work on Jira.
+
+## API pagination
+
+Use `jira schema cloud audit-records list` to see the CLI flag for each field. The `name` and `wire` values describe the SDK field and HTTP parameter. Use `flag` when you construct a command.
+
+For generated JSON operations, `--with-meta` includes the number of API requests. During pagination the CLI includes `total` when Jira provides it. It reports `hasMore` when the response or a local cutoff establishes whether more items exist. A repeated pagination position stops the command with an error.
+
+For one JSON response, `--jq` receives the original response object. For example, `jira api cloud issues get QA-1 --jq '.fields.summary' -r` prints the summary. When pagination selects items, `--jq` receives the collection and `--jq-each` processes each item.
+
+By default, generated commands return one Jira response. For the 215 operations with pagination metadata, use `--all`, `--limit`, `--offset` or `--paginate OFFSET:LIMIT` to collect items. Use `--pages` to preserve whole response envelopes. With `--pages`, limits stop at page boundaries. The native `limit` and `offset` parameters on these operations use `--api-limit` and `--api-offset`. Use `--page-size` if the endpoint supports it.
+
+```sh
+jira api cloud audit-records list --api-limit 20 --api-offset 10
+jira api cloud audit-records list --limit 100 --page-size 20 --ndjson
+jira api cloud audit-records list --all --pages
+```
+
+Jira Service Management Data Center participant changes send one confirmed write. Subsequent pages use GET.
+
+## Manual requests
+
+Use a relative path on the configured site. GET is the default. Choose a method explicitly for a JSON body. Pass strings with `-f`, typed JSON values with `-F` and query parameters with `-q`. An input document supplies the initial body. Field arguments override individual keys. Escape a literal dot with a backslash. Use `[]` to append array items.
+
+```sh
+jira api /rest/api/3/myself --jq '.displayName' -r
+jira api /rest/api/3/issue -X POST -f fields.project.key=DEMO -f fields.issuetype.name=Task -f fields.summary=Demo -f 'fields.labels[]=api' --dry-run
+jira api /rest/api/3/attachment/content/10001 --output-file report.pdf
+```
+
+The client does not follow redirects or accept authorization overrides. Binary output requires a file or a pipe. Downloads use a temporary file in the destination directory. Pass `--overwrite` to replace an existing file.
+
+## Development
+
+Run `cargo test --locked --workspace`. To regenerate, use [apis-code-gen](https://github.com/MrRefactoring/apis-code-gen/commit/2c330cd5c7bf5f5c2a49a9f01e848002ea919618) in a sibling checkout. Run `pnpm install --frozen-lockfile` and `pnpm start:jira:cli` there. Review changes in `crates/api/src/generated` against the SDK manifest.
+
+## Profiles and field metadata
+
+Use `jira auth login -p demo` to verify a Data Center PAT or a Cloud API token against the configured Jira site. For Cloud, set `--email` when you create the profile. The command prompts for the token or reads it from standard input with `--with-token`. After verification, the CLI saves the token in the operating system credential store. Run `jira auth logout -p demo` to remove the stored credential.
+
+The CLI sends authenticated requests directly to the configured Jira site or the relevant Atlassian API. No service operated by the CLI maintainers receives the token. The CLI does not write tokens to TOML or SQLite and has no plaintext fallback.
+
+For Cloud automation without a saved profile, supply `JIRA_HOST`, `JIRA_TYPE=cloud`, `JIRA_EMAIL` and `JIRA_API_TOKEN` in the process environment. The CLI does not persist the environment token.
+
+Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. If a cached lookup fails, `field view` refreshes the catalog once. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs.
+
+For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).
+
+See [distribution rehearsal](docs/distribution.md) for a local npm installation test. The npm packages are not published.
+
+## Shell completion
+
+Type `jira api cloud issues get --fi` and press Tab to see `--fields` and `--fields-by-keys`. Both `jira` and `jrs` read the local API catalog without connecting to Jira.
+
+Global npm installs with lifecycle scripts enabled and the local shell installer set up dynamic completion for the detected shell. For Cargo, standalone binaries or skipped npm scripts, run `jira version` in an interactive terminal to trigger setup. The CLI asks before changing a shell profile. Start a new shell after setup.
+
+```sh
+jira completion status
+jira completion install --shell zsh --dry-run
+jira completion install --shell zsh
+jira completion uninstall --shell zsh
+```
+
+Select `bash`, `zsh`, `fish` or `powershell` explicitly if your current shell differs from `$SHELL`. Bash uses bash-completion by default. Without it, run `jira completion install --shell bash --activate` to enable completion through `.bashrc`.
+
+Keep `JIRA_NO_COMPLETION=1` set during installation and subsequent runs to skip automatic setup. Uninstall disables automatic setup for that shell until you run `completion install` again. The CLI updates managed scripts on version changes and preserves files you edited. Status reports user files and profile setup. Homebrew manages its own files separately.
+
+To print a dynamic script, run `jira completion zsh --dynamic`. Omit `--dynamic` for static top-level commands. Use `jrs` to print a script for the alternate command.
