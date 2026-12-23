@@ -1,8 +1,8 @@
-use crate::{Cli, Result, api, emit, fields, generated, resolve};
+use crate::{Cli, Result, api, emit, fields, generated};
 use clap::{Args, Subcommand};
 use jira::futures_util::{StreamExt, TryStreamExt};
 use jira::jql::{field, func};
-use jira_rs_cli_core::{Config, Profile, guard};
+use jira_rs_cli_core::{Profile, guard};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::num::NonZeroU32;
@@ -374,34 +374,8 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             .run(cli, matches!(action, Action::Start(_)), None)
             .await;
     }
-    let mut offline = cli.offline;
-    let p = if cli.dry_run || matches!(action,Action::List(args) if args.print_jql) {
-        let cfg = if cli.no_config {
-            Config::default()
-        } else {
-            Config::load()?
-        };
-        if cli.profile.is_some()
-            || cli.project.profile.is_some()
-            || std::env::var_os("JIRA_PROFILE").is_some()
-            || !cfg.active_profile.is_empty()
-            || std::env::var_os("JIRA_HOST").is_some()
-        {
-            resolve(cli)?
-        } else {
-            offline = true;
-            Profile {
-                host: "https://example.invalid".into(),
-                default_project: std::env::var("JIRA_PROJECT")
-                    .ok()
-                    .or_else(|| cli.project.project.clone()),
-                deployment: std::env::var("JIRA_TYPE").unwrap_or("cloud".into()),
-                ..Default::default()
-            }
-        }
-    } else {
-        resolve(cli)?
-    };
+    let (p, offline) =
+        crate::request_profile(cli, matches!(action,Action::List(args) if args.print_jql))?;
     let dc = p.deployment == "dc";
     let client = || {
         if cli.dry_run {

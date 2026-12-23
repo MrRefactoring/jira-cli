@@ -93,6 +93,34 @@ jira issue list -q 'project = OPS ORDER BY updated DESC'
 
 A numeric filter ID produces `filter = 12345` without a lookup. A name requires a Jira request even with `--print-jql` or `--dry-run`. Cloud checks all search pages for an exact, case-sensitive match. Data Center checks favourites only. If several IDs match, choose one in the terminal or pass `--filter ID` in scripts. For an offline preview, use `--offline --print-jql` with a local query, an ID or raw JQL.
 
+### Manage local queries
+
+`list` and `view` show the effective queries after project overrides. `set` and `remove` change only the user configuration. Use `--dry-run` to preview a change. A project override stays active until you change the project file.
+
+```sh
+jira query set assigned 'assignee = currentUser()'
+jira query list
+jira query view assigned
+jira issue list --query assigned --unresolved
+jira query remove assigned
+```
+
+### Manage Jira filters
+
+`filter list` returns up to 100 visible filters in Cloud or 100 favourites in Data Center by default. Use `--all` for the full list. Use a numeric ID for `view`, `edit` and `delete`, including filters outside your Data Center favourites.
+
+```sh
+jira filter list --limit 20
+jira filter view 12345
+jira filter create --name "Open OPS" --jql 'project = OPS AND resolution IS EMPTY' --dry-run
+jira filter edit 12345 --description "Open operations issues" --dry-run
+jira filter delete 12345 --dry-run
+```
+
+Review each preview before you replace `--dry-run` with `--yes`. [Cloud uses the default sharing scope](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-filters/) when you create a filter. Check that setting first. Changes to a shared filter can affect other users.
+
+Use `--name`, `--jql` or `--description` to edit a filter. Cloud requires a name. If you omit it, the CLI reads the current name from Jira even during a preview. Supply the current name explicitly for an offline preview. The CLI does not send ownership or permission fields.
+
 ## Filter and format issues
 
 `--jq` runs once on the selected collection. `--jq-each` runs on each issue as pages arrive. Both receive Jira issue objects before field normalization. Filters cannot read the process environment or load files. Select only the fields your filter needs.

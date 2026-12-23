@@ -159,6 +159,10 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
                             | crate::auth::Action::Logout
                             | crate::auth::Action::Switch { .. }
                     }
+                    | Cmd::Query {
+                        action: crate::queries::Action::Set { .. }
+                            | crate::queries::Action::Remove { .. }
+                    }
                     | Cmd::Alias {
                         action: Action::Set { .. } | Action::Remove { .. }
                     }

@@ -2417,3 +2417,168 @@ fn named_filters_resolve_exact_matches_across_pages_before_selecting_an_id() {
     assert!(run("dc", 2).to_string().contains("favourite"));
     server.join().unwrap();
 }
+
+#[test]
+fn query_commands_write_only_user_settings_and_read_effective_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let user = root.join("config.toml");
+    let project = root.join(".jira.toml");
+    let run = |args: &[&str], code| {
+        exec(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", root)
+                .args(args),
+            code,
+        )
+    };
+    let set = ["query", "set", "mine", "project = OPS"];
+    run(&["query", "set", "mine", "project = OPS", "--dry-run"], 0);
+    assert!(!user.exists());
+    run(&set, 0);
+    assert_eq!(run(&["query", "view", "mine"], 0), "project = OPS");
+    let local = "[issue.queries]\nmine='project = LOCAL'\n[aliases]\nwipe='query remove mine'";
+    std::fs::write(&project, local).unwrap();
+    assert_eq!(
+        run(&["query", "list"], 0),
+        json!({"mine":"project = LOCAL"})
+    );
+    run(&["wipe"], 12);
+    run(&["query", "remove", "mine", "--no-config"], 2);
+    run(&["query", "remove", "mine", "--dry-run"], 0);
+    assert!(
+        std::fs::read_to_string(&user)
+            .unwrap()
+            .contains("project = OPS")
+    );
+    run(&["query", "remove", "mine"], 0);
+    assert_eq!(run(&["query", "view", "mine"], 0), "project = LOCAL");
+    assert_eq!(std::fs::read_to_string(project).unwrap(), local);
+    assert!(
+        !std::fs::read_to_string(user)
+            .unwrap()
+            .contains("project = OPS")
+    );
+}
+
+#[test]
+fn filter_writes_require_confirmation_and_allow_offline_previews() {
+    for (deployment, v) in [("cloud", 3), ("dc", 2)] {
+        let run = |args: &[&str], flags: &[&str], code| {
+            exec(
+                cli()
+                    .env("JIRA_TYPE", deployment)
+                    .env("JIRA_HOST", "http://127.0.0.1:1")
+                    .args(["--no-config", "filter"])
+                    .args(args)
+                    .args(flags),
+                code,
+            )
+        };
+        for (args, method, path) in [
+            (
+                vec!["create", "--name", "Mine", "-q", "project = OPS"],
+                "POST",
+                "",
+            ),
+            (vec!["edit", "12", "--name", "Mine"], "PUT", "/12"),
+            (vec!["delete", "12"], "DELETE", "/12"),
+        ] {
+            let preview = run(&args, &["--offline", "--dry-run"], 0);
+            assert_eq!(preview["method"], method);
+            assert_eq!(preview["path"], format!("/rest/api/{v}/filter{path}"));
+            run(&args, &[], 13);
+            run(&args, &["--yes", "--read-only"], 4);
+            run(&args, &["--offline", "--yes"], 2);
+        }
+        run(&["edit", "12"], &["--dry-run"], 2);
+        run(&["edit", "12", "--description", "new"], &[], 13);
+        if deployment == "cloud" {
+            run(
+                &["edit", "12", "--description", "new"],
+                &["--offline", "--dry-run"],
+                2,
+            );
+        }
+    }
+}
+
+#[test]
+fn filter_commands_use_the_sdk_and_preserve_unedited_fields() {
+    for (deployment, v) in [("cloud", 3), ("dc", 2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let base = format!("/rest/api/{v}/filter");
+            let item = json!({"id":"12","name":"Mine","jql":"project = OPS","description":"old"});
+            let mut requests = vec![];
+            if v == 3 {
+                for (offset, id) in [(0, "12"), (1, "13")] {
+                    requests.push((format!("GET {base}/search?startAt={offset}&maxResults=1"),None,json!({"values":[{"name":"Mine","id":id}],"startAt":offset,"total":2,"maxResults":1,"isLast":offset==1})));
+                }
+            } else {
+                requests.push((
+                    format!("GET {base}/favourite "),
+                    None,
+                    json!([item,{"id":"13","name":"Other"}]),
+                ));
+            }
+            requests.push((
+                format!("POST {base} "),
+                Some(json!({"name":"Mine","jql":"project = OPS"})),
+                item.clone(),
+            ));
+            requests.push((format!("GET {base}/12 "), None, item.clone()));
+            let mut edit = json!({"description":"new"});
+            if v == 3 {
+                requests.push((format!("GET {base}/12 "), None, item.clone()));
+                edit["name"] = json!("Mine");
+            }
+            requests.push((format!("PUT {base}/12 "), Some(edit), item));
+            requests.push((format!("DELETE {base}/12 "), None, Value::Null));
+            for (request, body, response) in requests {
+                let (mut socket, _) = listener.accept().unwrap();
+                let bytes = read_request(&socket, &request);
+                if let Some(body) = body {
+                    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), body);
+                } else {
+                    assert!(bytes.is_empty());
+                }
+                if response.is_null() {
+                    write!(
+                        socket,
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                } else {
+                    let data = response.to_string();
+                    write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
+                }
+            }
+        });
+        let run = |args: &[&str]| {
+            exec(
+                cli()
+                    .env("JIRA_HOST", &host)
+                    .env("JIRA_TYPE", deployment)
+                    .args(["--no-config", "filter"])
+                    .args(args),
+                0,
+            )
+        };
+        assert_eq!(run(&["list", "--page-size", "1", "--all"])[1]["id"], "13");
+        run(&[
+            "create",
+            "--name",
+            "Mine",
+            "--jql",
+            "project = OPS",
+            "--yes",
+        ]);
+        assert_eq!(run(&["view", "12"])["name"], "Mine");
+        run(&["edit", "12", "--description", "new", "--yes"]);
+        run(&["delete", "12", "--yes"]);
+        server.join().unwrap();
+    }
+}

@@ -23,6 +23,19 @@ Use `--print-jql` to check the query before a search.
 The default limit is 100 issues. Use `--all --ndjson` to read all pages in a stream.
 Cloud search reads earlier pages to reach an offset. Data Center uses startAt.
 
+## Manage searches
+
+Use `jira query list` or `jira query view mine` to read local queries.
+Use `jira query set mine 'assignee = currentUser()'` to save a user query.
+Use `jira query remove mine` to remove it. Project queries take priority.
+Use `jira filter list` to find IDs. Data Center lists only favourites.
+Use `jira filter view 12345` to check the filter.
+Use `jira filter create --name Mine --jql 'assignee = currentUser()' --dry-run` for a preview.
+Check the default sharing scope in Cloud before you create a filter.
+Use `jira filter edit 12345 --name Mine --dry-run` to check a change.
+Use `jira filter delete 12345 --dry-run` to check the ID before deletion.
+Get approval before you replace `--dry-run` with `--yes`.
+
 ## Discover API commands
 
 1. Run `jira capabilities` to list the API groups in this build.

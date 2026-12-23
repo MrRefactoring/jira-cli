@@ -6,11 +6,13 @@ mod completion;
 mod download;
 mod fields;
 mod filter;
+mod filters;
 mod git;
 mod issues;
 mod manual;
 mod output;
 mod pagination;
+mod queries;
 use clap::{Parser, Subcommand};
 use jira_rs_cli_api as generated;
 use jira_rs_cli_core::{Config, Failure, Profile, Result, config_path};
@@ -72,6 +74,16 @@ enum Cmd {
     Alias {
         #[command(subcommand)]
         action: aliases::Action,
+    },
+    #[command(about = "Manage local JQL queries")]
+    Query {
+        #[command(subcommand)]
+        action: queries::Action,
+    },
+    #[command(about = "Manage saved Jira filters by ID")]
+    Filter {
+        #[command(subcommand)]
+        action: filters::Action,
     },
     #[command(about = "Find Jira fields by name or ID")]
     Field {
@@ -214,6 +226,38 @@ fn resolve_profile(cli: &Cli, explicit: Option<&str>) -> Result<Profile> {
     Ok(p)
 }
 
+fn request_profile(cli: &Cli, print_jql: bool) -> Result<(Profile, bool)> {
+    let mut offline = cli.offline;
+    let p = if cli.dry_run || print_jql {
+        let cfg = if cli.no_config {
+            Config::default()
+        } else {
+            Config::load()?
+        };
+        if cli.profile.is_some()
+            || cli.project.profile.is_some()
+            || std::env::var_os("JIRA_PROFILE").is_some()
+            || !cfg.active_profile.is_empty()
+            || std::env::var_os("JIRA_HOST").is_some()
+        {
+            resolve(cli)?
+        } else {
+            offline = true;
+            Profile {
+                host: "https://example.invalid".into(),
+                default_project: std::env::var("JIRA_PROJECT")
+                    .ok()
+                    .or_else(|| cli.project.project.clone()),
+                deployment: std::env::var("JIRA_TYPE").unwrap_or("cloud".into()),
+                ..Default::default()
+            }
+        }
+    } else {
+        resolve(cli)?
+    };
+    Ok((p, offline))
+}
+
 async fn run(cli: &Cli) -> Result<()> {
     if cli.offline
         && matches!(
@@ -234,6 +278,7 @@ async fn run(cli: &Cli) -> Result<()> {
             Cmd::Auth {
                 action: auth::Action::Login { .. }
             } | Cmd::Issue { .. }
+                | Cmd::Filter { .. }
         )
         && !matches!(&cli.cmd,Cmd::Issue{action} if action.local(cli))
     {
@@ -255,6 +300,8 @@ async fn run(cli: &Cli) -> Result<()> {
                 plans.list()?
             }
         }
+        Cmd::Query { action } => queries::run(cli, action)?,
+        Cmd::Filter { action } => filters::run(cli, action).await?,
         Cmd::Alias { action } => aliases::manage(cli, action)?,
         Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
         Cmd::Cache { action } => fields::cache(cli, action)?,
