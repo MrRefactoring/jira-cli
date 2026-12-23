@@ -27,7 +27,7 @@ fn display(value: &Value) -> &str {
         .unwrap_or("Unnamed value")
 }
 
-pub(super) fn choose<'a>(
+pub(crate) fn choose<'a>(
     label: &str,
     values: &'a [Value],
     multiple: bool,

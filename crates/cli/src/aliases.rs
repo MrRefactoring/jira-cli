@@ -96,6 +96,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
             | Cmd::Capabilities
             | Cmd::Completion { .. }
             | Cmd::Init(_)
+            | Cmd::Migrate(_)
             | Cmd::Config { .. }
             | Cmd::Auth {
                 action: crate::auth::Action::Login { .. }
@@ -155,6 +156,7 @@ pub fn prepare(mut cli: Cli) -> Result<Cli> {
             && (matches!(
                 &next.cmd,
                 Cmd::Init(_)
+                    | Cmd::Migrate(_)
                     | Cmd::Auth {
                         action: crate::auth::Action::Login { .. }
                             | crate::auth::Action::Logout

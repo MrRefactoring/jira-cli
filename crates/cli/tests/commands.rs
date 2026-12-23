@@ -3075,3 +3075,132 @@ fn init_modes_reject_conflicting_arguments_before_writing() {
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn migrate_previews_and_imports_only_profile_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let destination = root.join("destination");
+    let target = destination.join("config.toml");
+    let yaml = root.join(".jira/.config.yml");
+    let toml = root.join("jira/config.toml");
+    std::fs::create_dir(root.join(".jira")).unwrap();
+    std::fs::create_dir(root.join("jira")).unwrap();
+    let a = "installation: Cloud\nserver: https://one.example.invalid\nlogin: me@example.invalid\nproject:\n  key: OPS\n  type: classic\npassword: PRIVATE\nmtls:\n  client_key: PRIVATE\n";
+    let b = "active_profile='work'\nhost='fallback.example.invalid'\ntoken='PRIVATE'\n[default]\nemail='demo@example.invalid'\n[profiles.work]\nhost='two.example.invalid/jira'\napi_version=2\nread_only=true\ntoken='PRIVATE'\n";
+    std::fs::write(&yaml, a).unwrap();
+    std::fs::write(&toml, b).unwrap();
+    let run = |args: &[&str], code| {
+        let v = exec(
+            cli()
+                .current_dir(root)
+                .env("CI", "1")
+                .env("JIRA_CONFIG_DIR", &destination)
+                .env("XDG_CONFIG_HOME", root)
+                .env("APPDATA", root)
+                .arg("migrate")
+                .args(args),
+            code,
+        );
+        assert!(!v.to_string().contains("PRIVATE"));
+        v
+    };
+    run(&[], 2);
+    assert_eq!(run(&["--from", "ankitpokhrel"], 0)["project"], "OPS");
+    assert_eq!(
+        run(&["--from", "rvben", "--yes", "--dry-run"], 0)["saved"],
+        false
+    );
+    assert!(!destination.exists());
+    std::fs::create_dir(&destination).unwrap();
+    std::fs::write(&target,"active_profile='existing'\n[profiles.existing]\nhost='https://existing.example.invalid'\ntype='cloud'").unwrap();
+    run(
+        &["--from", "ankitpokhrel", "--yes", "--profile", "imported"],
+        0,
+    );
+    let rv = run(&["--from", "rvben", "--yes"], 0);
+    assert_eq!(rv["host"], "https://two.example.invalid/jira");
+    assert_eq!(rv["deployment"], "dc");
+    assert_eq!(rv["readOnly"], true);
+    let other = run(
+        &[
+            "--from",
+            "rvben",
+            "--from-profile",
+            "default",
+            "--profile",
+            "other",
+            "--yes",
+        ],
+        0,
+    );
+    assert_eq!(other["host"], "https://fallback.example.invalid");
+    assert_eq!(other["hasEmail"], true);
+    let saved = std::fs::read_to_string(&target).unwrap();
+    assert!(!saved.contains("PRIVATE"));
+    let cfg: toml::Value = toml::from_str(&saved).unwrap();
+    assert_eq!(cfg["active_profile"].as_str(), Some("existing"));
+    assert_eq!(
+        cfg["profiles"]["imported"]["email"].as_str(),
+        Some("me@example.invalid")
+    );
+    assert_eq!(
+        cfg["profiles"]["imported"]["default_project"].as_str(),
+        Some("OPS")
+    );
+    assert_eq!(cfg["profiles"]["rvben"]["read_only"].as_bool(), Some(true));
+    run(&["--from", "rvben", "--yes"], 12);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(&yaml).unwrap(), a);
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), b);
+}
+
+#[test]
+fn migrate_rejects_source_collisions_and_redacts_parse_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("config.toml");
+    let run = |from: &str, content: &str, same: bool, code| {
+        std::fs::write(&file, content).unwrap();
+        let destination = if same {
+            root.to_path_buf()
+        } else {
+            root.join("other")
+        };
+        let v = exec(
+            cli()
+                .current_dir(root)
+                .env("JIRA_CONFIG_DIR", destination)
+                .args(["migrate", "--from", from, "--file", "config.toml", "--yes"]),
+            code,
+        );
+        assert!(!v.to_string().contains("PRIVATE"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+        v
+    };
+    assert!(
+        run("rvben", "host='example.invalid'", true, 12)
+            .to_string()
+            .contains("same file")
+    );
+    run("rvben", "token='PRIVATE", false, 12);
+    run("ankitpokhrel", "server: [PRIVATE", false, 12);
+    run(
+        "rvben",
+        "host='https://user:PRIVATE@example.invalid'",
+        false,
+        12,
+    );
+    let local = run(
+        "ankitpokhrel",
+        "installation: Local\nserver: https://example.invalid/jira\nlogin: PRIVATE",
+        false,
+        0,
+    );
+    assert_eq!(local["deployment"], "dc");
+    assert!(
+        !std::fs::read_to_string(root.join("other/config.toml"))
+            .unwrap()
+            .contains("PRIVATE")
+    );
+}

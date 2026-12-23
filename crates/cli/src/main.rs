@@ -12,6 +12,7 @@ mod git;
 mod init;
 mod issues;
 mod manual;
+mod migrate;
 mod output;
 mod pagination;
 mod queries;
@@ -129,6 +130,8 @@ enum Cmd {
     },
     #[command(about = "Create a profile or project file, or validate the CI environment")]
     Init(init::Options),
+    #[command(about = "Preview a profile import from another CLI. Add --yes to save a new profile")]
+    Migrate(migrate::Options),
     #[command(about = "Inspect configuration")]
     Config {
         #[arg(value_parser=["path","list","validate"])]
@@ -348,6 +351,7 @@ async fn run(cli: &Cli) -> Result<()> {
         }
         Cmd::Api { args } => return api::run(cli, args).await,
         Cmd::Init(options) => init::run(cli, options)?,
+        Cmd::Migrate(options) => migrate::run(cli, options)?,
         Cmd::Config { action } if action == "path" => json!(config_path()?),
         Cmd::Config { action } if action == "validate" => {
             for p in Config::load()?.profiles.values() {

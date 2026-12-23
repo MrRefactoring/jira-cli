@@ -16,6 +16,7 @@ mod metadata;
 mod movement;
 mod planned;
 mod prompts;
+pub(crate) use prompts::choose;
 mod queries;
 pub(crate) mod schema;
 mod templates;

@@ -1382,6 +1382,7 @@ dependencies = [
  "shlex",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]

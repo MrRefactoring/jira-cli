@@ -56,10 +56,11 @@ class Jira(BaseHTTPRequestHandler):
 def run(args, answers="", code=0, action="create", **extra):
     requests.clear()
     submitted.clear()
+    command = ["migrate"] if action == "migrate" else ["issue", action]
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
-            [binary, "issue", action, *args], cwd=directory, env={**env, **extra},
+            [binary, *command, *args], cwd=directory, env={**env, **extra},
             stdin=slave, stdout=slave, stderr=slave
         ) as process:
             os.write(master, answers.encode())
@@ -113,4 +114,17 @@ with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Ji
         assert not requests
         run(["--yes"], "\n", code=2)
         assert not requests
+    env = dict(XDG_CONFIG_HOME=directory, JIRA_CONFIG_DIR=os.path.join(directory, "destination"))
+    os.mkdir(os.path.join(directory, ".jira"))
+    with open(os.path.join(directory, ".jira", ".config.yml"), "w") as config:
+        config.write("installation: Cloud\nserver: https://one.example.invalid\n")
+    output = run([], action="migrate")
+    assert "one.example.invalid" in output and "Source CLI" not in output
+    os.mkdir(os.path.join(directory, "jira"))
+    with open(os.path.join(directory, "jira", "config.toml"), "w") as config:
+        config.write('[default]\nhost="two.example.invalid"\ntoken="PRIVATE"\n')
+    output = run([], "2\n", action="migrate")
+    assert "1. ankitpokhrel" in output and "2. rvben" in output and "two.example.invalid" in output
+    assert "PRIVATE" not in output and not os.path.exists(env["JIRA_CONFIG_DIR"])
+    run([], action="migrate", CI="true", code=2)
     server.shutdown()

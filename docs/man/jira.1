@@ -77,6 +77,22 @@ to check the host, deployment and authentication variables.
 This check does not change files or contact Jira.
 .It Cm auth , config
 Manage credentials or inspect settings.
+.It Cm migrate
+Preview settings from ankitpokhrel or rvben.
+Select the source interactively or specify
+.Fl Fl from Ar source .
+Outside an interactive terminal, the source is required.
+Use
+.Fl Fl file Ar path
+to override the source path and
+.Fl Fl from-profile Ar name
+to select a named rvben profile.
+Use
+.Fl Fl profile Ar name
+to name the new profile.
+Add
+.Fl Fl yes
+to save it without changing the active profile or copying credentials.
 .It Cm doctor
 Check local settings, server access and authentication.
 Use

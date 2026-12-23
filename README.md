@@ -52,6 +52,28 @@ jira doctor --no-config --check authentication --report
 
 The first command validates the environment without reading profiles, writing files or contacting Jira. It rejects missing, empty or conflicting credentials. The second command contacts Jira to verify the identity. Use `--no-config` on subsequent CI requests to keep them independent of saved settings.
 
+## Import a profile from another Jira CLI
+
+Run `jira migrate` in an interactive terminal to find both clients. If both files exist, choose a source by number. If only one exists, the CLI selects it. In CI, JSON output, a pipe or a non-interactive session, specify `--from`.
+
+| Source | Standard file | Imported settings |
+| --- | --- | --- |
+| [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/internal/config/generator.go) | `~/.config/.jira/.config.yml` | Server URL, installation type, Cloud login and project key |
+| [rvben v0.4.25](https://github.com/rvben/jira-cli/blob/v0.4.25/src/config.rs) | `~/.config/jira/config.toml` | Host, Cloud email, API version (2 for Data Center, 3 for Cloud) and read-only setting |
+
+The search uses `XDG_CONFIG_HOME` when set. On Windows, the rvben path starts at `%APPDATA%`. For ankitpokhrel, `JIRA_CONFIG_FILE` takes precedence over the standard path. Use `--from` with `--file PATH` for a custom file.
+
+```sh
+jira migrate --from ankitpokhrel
+jira migrate --from rvben --from-profile work --profile team
+jira migrate --from rvben --from-profile work --profile team --yes
+jira auth login --profile team
+```
+
+By default, the command previews the import. Check the host and deployment before adding `--yes`. The CLI reads the active rvben profile or its default if none is active. The destination name defaults to the source CLI name. The import leaves your active profile unchanged and refuses to replace an existing profile or source file. If the paths coincide, set `JIRA_CONFIG_DIR` to a separate directory for this CLI and keep it set for later commands.
+
+Tokens, passwords, client certificates, aliases and credential store entries stay with the original client. Authenticate separately. Use `--read-only` to restrict the new profile.
+
 ## Diagnose a profile
 
 ```sh
