@@ -9,6 +9,7 @@ import tempfile
 import termios
 import threading
 import time
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -28,6 +29,19 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlsplit(self.path).path
+        if path == "/rest/agile/1.0/issue/rank":
+            change = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            writes.append((path, change))
+            if server.partial:
+                return self.reply({"entries": [{"status": 403}]}, 207)
+            issue, = change["issues"]
+            before = "rankBeforeIssue" in change
+            target = change["rankBeforeIssue" if before else "rankAfterIssue"]
+            server.order.remove(issue)
+            server.order.insert(server.order.index(target) + int(not before), issue)
+            self.send_response(204)
+            self.end_headers()
+            return
         assert path.endswith(("/issue/DEV-1", "/issue/DEV-1/assignee")), path
         writes.append((path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
         self.reply({}, 204)
@@ -131,6 +145,7 @@ class Jira(BaseHTTPRequestHandler):
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
             return self.reply({"filter": {"id": "53"}, "name": "Delivery", "type": server.kind,
+                               "ranking": {"rankCustomFieldId": server.rank_id},
                                "columnConfig": {"columns": [
                                    {"name": "Ready", "statuses": [{"id": "1"}, {"id": "3"}]},
                                    {"name": "Doing", "statuses": [{"id": "2"}]},
@@ -178,6 +193,7 @@ class Jira(BaseHTTPRequestHandler):
             issues = [{"id": str(i), "key": f"DEV-{i}", "self": "https://example.invalid",
                        "fields": {"summary": summary, "status": {"id": str(i), "name": "Status"}}}
                       for i, summary in enumerate(["Alpha", "Beta", "Gamma", "Delta"], 1)]
+            issues.sort(key=lambda i: server.order.index(i["key"]))
             return self.reply({"issues": issues, "isLast": True, "startAt": 0,
                                "maxResults": 100, "total": 4})
         if url.path == "/rest/api/2/project":
@@ -425,6 +441,9 @@ def restoration(binary):
 
 def navigation(binary, deployment, width):
     server.deployment = deployment
+    server.partial = False
+    server.order = ["DEV-1", "DEV-2", "DEV-3", "DEV-4"]
+    server.rank_id = 10521 if deployment == "cloud" else None
     server.kind = "kanban" if deployment == "cloud" else "scrum"
     server.sprints = [8]
     board_path = "/rest/software/1.0/board/7" if deployment == "cloud" else "/rest/agile/1.0/board/7"
@@ -525,7 +544,9 @@ def navigation(binary, deployment, width):
         try:
             termios.tcsetwinsize(slave, (25, width))
             with subprocess.Popen([binary, "tui", *extra], env=env, cwd=home, stdin=slave,
-                                  stdout=slave, stderr=slave) as child:
+                                  stdout=slave, stderr=slave) as child, ExitStack() as cleanup:
+                cleanup.callback(child.kill)
+
                 def move_key(data):
                     requests.clear()
                     os.write(master, data)
@@ -556,13 +577,74 @@ def navigation(binary, deployment, width):
                 assert Path(env["TEST_COPY"]).read_text() == link
                 palette(b"browser")
                 assert Path(env["TEST_OPEN"]).read_text().strip() == link
+                rank_down = b"\x1b[1;2B"
+                rank_up = b"\x1b[1;2A"
                 if extra:
+                    move_key(rank_down)
+                    move_key(b"\x13")
+                    assert not writes and not requests
                     palette(b"comment")
                     move_key(b"\x13")
                     assert not writes and not requests
                     move_key(b"\x1b")
                 else:
                     issue_path = endpoint.removesuffix("/transitions")
+                    rank_path = "/rest/agile/1.0/issue/rank"
+
+                    def save_rank(relation, anchor):
+                        assert not writes
+                        output = move_key(b"\x13")
+                        payload = {"issues": ["DEV-1"], relation: anchor}
+                        if server.rank_id:
+                            payload["rankCustomFieldId"] = server.rank_id
+                        assert writes == [(rank_path, payload)], (writes, output)
+                        assert len(requests) == 4, requests
+                        writes.clear()
+
+                    move_key(rank_up)
+                    assert not requests
+                    output = move_key(rank_down)
+                    assert b"DEV-3" in output and b"Confirm" in output, output
+                    move_key(b"\x1b")
+                    move_key(rank_down)
+                    save_rank("rankAfterIssue", "DEV-3")
+                    move_key(rank_up)
+                    save_rank("rankBeforeIssue", "DEV-3")
+                    move_key(mouse(0, source))
+                    move_key(mouse(32, source, 8))
+                    output = move_key(mouse(0, source, 8, True))
+                    assert b"Confirm" in output and not requests, output
+                    move_key(b"\x1b")
+                    assert server.order == ["DEV-2", "DEV-1", "DEV-3", "DEV-4"]
+                    move_key(b"3")
+                    move_key(rank_up)
+                    save_rank("rankBeforeIssue", "DEV-2")
+                    move_key(mouse(0, source))
+                    move_key(mouse(32, source, 6))
+                    move_key(mouse(0, source, 6, True))
+                    save_rank("rankAfterIssue", "DEV-2")
+                    palette(b"move before")
+                    for char in b"beta":
+                        move_key(bytes([char]))
+                    move_key(b"\r")
+                    save_rank("rankBeforeIssue", "DEV-2")
+                    palette(b"move after")
+                    move_key(b"\r")
+                    server.order.reverse()
+                    output = move_key(b"\x13")
+                    assert b"changed" in output and not writes, output
+                    server.order.reverse()
+                    move_key(b"\x1b")
+                    move_key(rank_down)
+                    server.partial = True
+                    output = move_key(b"\x13")
+                    assert b"Partial" in output, output
+                    move_key(b"\x13")
+                    assert len(writes) == 1 and not requests
+                    server.partial = False
+                    writes.clear()
+                    move_key(b"\x1b")
+                    move_key(b"1")
                     palette(b"edit")
                     move_key(b"!")
                     server.summary = "Changed"

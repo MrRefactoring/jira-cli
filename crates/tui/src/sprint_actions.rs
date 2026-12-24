@@ -454,6 +454,7 @@ mod tests {
             columns: vec![],
             status_columns: Default::default(),
             card_statuses: Default::default(),
+            rank_field: None,
             positions: Default::default(),
         });
         for palette in [false, true] {

@@ -160,6 +160,7 @@ impl Search {
                     refresh_seconds: refresh.unwrap_or(30),
                     read_only: p.read_only,
                     dc: p.deployment == "dc",
+                    rank: async |change| super::board::rank(&p, change).await,
                     issue: async |request| super::issue_actions::run(cli, &p, request).await,
                     transitions: async |key| super::card_moves::load(&p, key).await,
                     move_card: async |change| super::card_moves::save(&p, change).await,

@@ -13,6 +13,8 @@ pub enum IssueAction {
     View,
     Edit,
     Move,
+    Before,
+    After,
     Assign,
     Comment,
     CopyKey,
@@ -27,6 +29,8 @@ impl IssueAction {
             View => "View issue",
             Edit => "Edit issue",
             Move => "Move / transition",
+            Before => "Move before",
+            After => "Move after",
             Assign => "Assign issue",
             Comment => "Add comment",
             CopyKey => "Copy key",
@@ -36,7 +40,7 @@ impl IssueAction {
     }
 
     pub fn writes(self) -> bool {
-        matches!(self, Edit | Move | Assign | Comment)
+        matches!(self, Edit | Move | Before | After | Assign | Comment)
     }
 }
 
@@ -106,10 +110,13 @@ impl Browser {
         }
         self.issue_menu = Some(Menu {
             assignees: Assignees::default(),
-            commands: [View, Edit, Move, Assign, Comment, CopyKey, CopyLink, Open]
-                .into_iter()
-                .filter(|a| !self.read_only || !a.writes())
-                .collect(),
+            commands: [
+                View, Edit, Move, Before, After, Assign, Comment, CopyKey, CopyLink, Open,
+            ]
+            .into_iter()
+            .filter(|a| !matches!(a, Before | After) || self.rank_view())
+            .filter(|a| !self.read_only || !a.writes())
+            .collect(),
             query: palette.then(String::new),
             index: 0,
             offset: 0,
@@ -143,7 +150,10 @@ impl Browser {
                     return Action::Stay;
                 };
                 menu.request.action = command;
-                if command == View {
+                if matches!(command, Before | After) {
+                    self.issue_menu = None;
+                    self.start_rank(command == Before, None);
+                } else if command == View {
                     self.issue_menu = None;
                     self.detail = true;
                 } else if command == Move

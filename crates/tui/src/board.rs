@@ -54,6 +54,7 @@ pub struct Board {
     pub columns: Vec<String>,
     pub status_columns: HashMap<String, usize>,
     pub card_statuses: HashMap<String, String>,
+    pub rank_field: Option<i64>,
     pub positions: HashMap<String, usize>,
 }
 
@@ -279,6 +280,7 @@ mod tests {
             columns: vec!["Ready".into()],
             status_columns: Default::default(),
             card_statuses: Default::default(),
+            rank_field: None,
             positions: HashMap::new(),
         });
         browser.selection.select(Some(1));
@@ -323,6 +325,7 @@ mod tests {
             columns: vec!["Ready".into(), "Doing".into(), "Done".into()],
             status_columns: Default::default(),
             card_statuses: Default::default(),
+            rank_field: None,
             positions: HashMap::from([("A-1".into(), 0), ("A-2".into(), 2), ("A-3".into(), 0)]),
         });
         browser.board_key(KeyCode::Down);

@@ -124,6 +124,9 @@ pub(super) async fn load(
         }
     }
     let mut board = Board {
+        rank_field: config["ranking"]["rankCustomFieldId"]
+            .as_i64()
+            .filter(|id| *id > 0),
         request,
         tab,
         scrum,
@@ -299,4 +302,56 @@ pub(super) async fn load(
             board: Some(board),
         },
     ))
+}
+
+pub(super) async fn rank(
+    p: &Profile,
+    change: jira_rs_cli_tui::RankChange,
+) -> std::result::Result<(), &'static str> {
+    jira_rs_cli_core::guard(p.read_only, "PUT", true, false).map_err(|_| "Read-only profile.")?;
+    if change.issue == change.anchor
+        || !super::valid_identifier(&change.issue)
+        || !super::valid_identifier(&change.anchor)
+    {
+        return Err("Invalid issue keys.");
+    }
+    let client = p
+        .client(&p.deployment)
+        .map_err(|_| "Cannot open profile.")?;
+    let (before, after) = if change.before {
+        (Some(change.anchor), None)
+    } else {
+        (None, Some(change.anchor))
+    };
+    let result = if p.deployment == "dc" {
+        jira::server::ServerClient::new(client)
+            .issue()
+            .rank_issues(jira::server::models::IssueRankRequest {
+                issues: Some(vec![change.issue]),
+                rank_before_issue: before,
+                rank_after_issue: after,
+                rank_custom_field_id: change.field,
+            })
+            .send_raw()
+            .await
+    } else {
+        jira::agile::AgileClient::new(client)
+            .issue()
+            .rank_issues(jira::agile::models::IssueRankRequest {
+                issues: Some(vec![change.issue]),
+                rank_before_issue: before,
+                rank_after_issue: after,
+                rank_custom_field_id: change.field,
+            })
+            .send_raw()
+            .await
+    };
+    match result {
+        Ok(serde_json::Value::Null) => Ok(()),
+        Ok(_) => Err("Partial rank result. Check Jira before retrying."),
+        Err(e) if matches!(e.status(), Some(400 | 403 | 404 | 409 | 422)) => {
+            Err("Jira rejected the rank change. Check board settings and permissions.")
+        }
+        Err(_) => Err("Rank outcome unknown. Check Jira before retrying."),
+    }
 }

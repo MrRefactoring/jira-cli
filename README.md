@@ -66,6 +66,12 @@ In **Assign issue**, type at least two characters. After a 300 ms pause the CLI 
 
 Clipboard commands use `pbcopy` on macOS, `clip.exe` on Windows, `wl-copy` on Wayland or `xclip` on X11.
 
+### Reorder issues
+
+On Board or Backlog, press Shift+↑ or Shift+↓ to move the selected issue before or after its visible neighbor. You can also drag it onto another issue. Drag up to place it before the target, or down to place it after. On Board, choose a target in the same column. Jira ranks issues relative to that target, including in views with a different filter. Moving down and back up can therefore change the order relative to issues hidden from the column. Dragging between Kanban columns opens a status transition instead.
+
+For a specific target, choose **Move before** or **Move after** from the issue menu or Ctrl+P. Search the loaded, visible issues by key or summary. Press Enter to review both keys, Ctrl+S to submit or Esc to cancel. A rank change can affect other boards that share the same Rank field. The CLI checks the loaded order again before submitting. If Jira reports a partial result, check the board before retrying.
+
 ### Kanban moves
 
 Drag a Kanban card with the left mouse button. Green arrows mark available columns and × marks unavailable ones. Hold the pointer at either edge of the board to scroll horizontally. Drop on an available column to review the transition. Esc cancels the drag. Dropping a card never submits a change by itself.

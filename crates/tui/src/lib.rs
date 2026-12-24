@@ -2,6 +2,8 @@ mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
 mod drag;
+mod rank;
+pub use rank::RankChange;
 mod issue_actions;
 pub use card_moves::CardMove;
 pub use issue_actions::{IssueAction, IssueForm, IssueReply, IssueRequest};
@@ -59,6 +61,7 @@ struct Browser {
     empty_column: usize,
     panels: Vec<drag::Panel>,
     drag: Option<drag::Drag>,
+    rank: Option<rank::Dialog>,
     tabs: [Rect; 4],
     list_area: Rect,
     read_only: bool,
@@ -101,6 +104,7 @@ impl Browser {
             empty_column: 0,
             panels: vec![],
             drag: None,
+            rank: None,
             tabs: [Rect::default(); 4],
             list_area: Rect::default(),
             read_only: true,
@@ -398,6 +402,12 @@ impl Browser {
             Mode::Browse if self.drag.as_ref().is_some_and(|d| d.rows.is_some()) => {
                 " Green: available   Hold at edge to scroll   Drop to review   Esc Cancel"
             }
+            Mode::Browse if self.drag.as_ref().is_some_and(|d| d.moved) => {
+                " Drop on another issue to review rank   Esc Cancel"
+            }
+            Mode::Browse if self.help && self.rank_view() && !self.read_only => {
+                " Shift+↑↓ Rank   a Actions   Ctrl+P Commands   Esc Back   r Refresh   q Quit"
+            }
             Mode::Browse if self.help => {
                 " a Actions   Ctrl+P Commands   ↑/k ↓/j Move   Enter Details   Esc Back   r Refresh   q Quit"
             }
@@ -443,6 +453,9 @@ impl Browser {
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
+        if let Some(rank) = &self.rank {
+            self.draw_rank(frame, rank);
+        }
         if let Some(menu) = &mut self.issue_menu {
             menu.draw(frame, self.dc);
         }
@@ -522,6 +535,9 @@ impl Browser {
             return Action::Quit;
         }
         self.feedback = None;
+        if self.rank.is_some() {
+            return self.rank_key(key);
+        }
         if self.issue_menu.is_some() {
             return self.issue_key(key);
         }
@@ -591,6 +607,15 @@ impl Browser {
         {
             return self.begin_move(key.code);
         }
+        if self.rank_view() && key.modifiers == KeyModifiers::SHIFT && matches!(key.code, Up | Down)
+        {
+            if self.read_only {
+                self.feedback = Some(" Read-only profile.");
+            } else {
+                self.rank_neighbor(key.code == Up);
+            }
+            return Action::Stay;
+        }
         if self.board_key(key.code) {
             return Action::Stay;
         }
@@ -651,6 +676,7 @@ enum Action {
     ExpandGroup(usize, BoardRequest),
     Transitions(String, Option<usize>),
     Issue(Box<IssueRequest>),
+    Rank(RankChange),
     MoveCard(Box<CardMove>),
     PreviewSprint(i64, i64),
     SaveSprint(Box<SprintChange>),
@@ -691,7 +717,8 @@ pub struct View {
     pub board: Option<Board>,
 }
 
-pub struct Start<W, P, T, M, I> {
+pub struct Start<W, P, T, M, I, R> {
+    pub rank: R,
     pub issue: I,
     pub transitions: T,
     pub move_card: M,
@@ -710,6 +737,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         impl AsyncFn(String) -> std::result::Result<Vec<Value>, &'static str>,
         impl AsyncFn(CardMove) -> std::result::Result<(), &'static str>,
         impl AsyncFn(IssueRequest) -> std::result::Result<IssueReply, &'static str>,
+        impl AsyncFn(RankChange) -> std::result::Result<(), &'static str>,
     >,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
@@ -784,6 +812,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             continue;
         }
         let action = if !interval.is_zero()
+            && browser.rank.is_none()
             && browser.issue_menu.is_none()
             && browser.drag.is_none()
             && browser.moves.is_none()
@@ -799,6 +828,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
+                Event::Mouse(_) if browser.rank.is_some() => continue,
                 Event::Mouse(mouse) if browser.issue_menu.is_some() => {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         browser.issue_click(Position::new(mouse.column, mouse.row))
@@ -896,6 +926,22 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 }
                 Err(message) => browser.issue_menu.as_mut().unwrap().fail(message, false),
             },
+            Action::Rank(change) => {
+                let request = browser.board.as_ref().unwrap().request;
+                let result = match open(Target::Board(request), false).await {
+                    Ok(view) if browser.rank_unchanged(&view) => (start.rank)(change).await,
+                    Ok(_) => Err("Order changed. Refresh and review again."),
+                    Err(_) => Err("Cannot verify board order. Refresh before retrying."),
+                };
+                match result {
+                    Ok(()) => {
+                        browser.rank = None;
+                        browser.feedback = Some(" Rank submitted.");
+                        saved = true;
+                    }
+                    Err(message) => browser.rank.as_mut().unwrap().error = Some(message),
+                }
+            }
             Action::MoveCard(change) => match (start.move_card)(*change).await {
                 Ok(()) => {
                     browser.moves = None;
