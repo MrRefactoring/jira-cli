@@ -80,6 +80,16 @@ pub(super) struct Dialog {
     invalid: bool,
 }
 
+impl super::Board {
+    pub(super) fn destination(&self, row: &Value) -> Option<usize> {
+        self.status_columns.get(row["to"]["id"].as_str()?).copied()
+    }
+
+    pub(super) fn available(&self, rows: &[Value], column: usize) -> bool {
+        rows.iter().any(|row| self.destination(row) == Some(column))
+    }
+}
+
 impl Browser {
     pub(super) fn kanban(&self) -> bool {
         !self.detail
@@ -132,11 +142,7 @@ impl Browser {
             let before = choices.len();
             if !current {
                 for row in &rows {
-                    if row["to"]["id"]
-                        .as_str()
-                        .and_then(|id| board.status_columns.get(id))
-                        == Some(&i)
-                    {
+                    if board.destination(row) == Some(i) {
                         choices.push(Choice {
                             title: format!(
                                 "{} · {} #{} → {}",

@@ -48,6 +48,8 @@ Press Enter on a sprint to open its issues in List. Press Esc to return to the s
 
 ### Sprint actions
 
+Drag a Kanban card with the left mouse button. Green arrows mark available columns and × marks unavailable ones. Hold the pointer at either edge of the board to scroll horizontally. Drop on an available column to review the transition. Esc cancels the drag. Dropping a card never submits a change by itself.
+
 On a Kanban board, select a card and press `m` to see destinations or Shift+←/→ to target the adjacent column. Unavailable columns are dimmed. If several transitions lead to a column, select one by name and ID. Press Enter to review it. A single adjacent transition opens directly for review. Fill in required text, number or option ID fields and use Tab to cycle through them. Press Ctrl+S to submit or Esc to cancel. Use Jira for unsupported fields. The CLI checks the issue status and transition again before submitting and refreshes the board on success.
 
 On the Sprints tab, press `a` or right-click a row to open its actions. Press Ctrl+P to search the same commands. Select an action with the arrow keys and Enter, or click it. With `--read-only`, only navigation and refresh are available. Jira checks your permissions when you submit changes.

@@ -1,6 +1,7 @@
 mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
+mod drag;
 pub use card_moves::CardMove;
 mod completion;
 mod navigation;
@@ -54,6 +55,8 @@ struct Browser {
     sidebar: navigation::Sidebar,
     board: Option<Board>,
     empty_column: usize,
+    panels: Vec<drag::Panel>,
+    drag: Option<drag::Drag>,
     tabs: [Rect; 4],
     list_area: Rect,
     read_only: bool,
@@ -93,6 +96,8 @@ impl Browser {
             sidebar: navigation::Sidebar::default(),
             board: None,
             empty_column: 0,
+            panels: vec![],
+            drag: None,
             tabs: [Rect::default(); 4],
             list_area: Rect::default(),
             read_only: true,
@@ -292,6 +297,7 @@ impl Browser {
             self.tabs = [Rect::default(); 4];
             body
         };
+        self.panels.clear();
         let content = self.sidebar.draw(frame, body, self.detail);
         let [left, right] = if self.detail {
             [Rect::default(), content]
@@ -300,7 +306,7 @@ impl Browser {
             && !board.columns.is_empty()
         {
             if !content.is_empty() {
-                self.draw_board(frame, content, board);
+                self.panels = self.draw_board(frame, content, board);
             }
             [Rect::default(), Rect::default()]
         } else if content.width >= 92 {
@@ -385,6 +391,9 @@ impl Browser {
             return;
         }
         let hint = match self.mode {
+            Mode::Browse if self.drag.as_ref().is_some_and(|d| d.rows.is_some()) => {
+                " Green: available   Hold at edge to scroll   Drop to review   Esc Cancel"
+            }
             Mode::Browse if self.help => {
                 " ↑/k ↓/j Move   Home/End First/last   Enter Details   Esc Back   r Refresh   q Quit"
             }
@@ -506,6 +515,9 @@ impl Browser {
             return Action::Quit;
         }
         self.feedback = None;
+        if self.drag.take().is_some() && key.code == Esc {
+            return Action::Stay;
+        }
         if let Some(dialog) = self.moves.as_mut() {
             if key.code == Esc {
                 self.moves = None;
@@ -749,7 +761,14 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         } else {
             pending = None;
         }
+        if let Some(wait) = browser.scroll_wait()
+            && !event::poll(wait)?
+        {
+            browser.scroll_drag();
+            continue;
+        }
         let action = if !interval.is_zero()
+            && browser.drag.is_none()
             && browser.moves.is_none()
             && browser.dialog.is_none()
             && browser.mode == Mode::Browse
@@ -759,6 +778,10 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         } else {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => browser.key(key),
+                Event::Resize(..) | Event::FocusLost => {
+                    browser.drag = None;
+                    Action::Stay
+                }
                 Event::Mouse(_) if browser.moves.is_some() => continue,
                 Event::Mouse(mouse) if browser.dialog.is_some() => {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
@@ -766,6 +789,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     } else {
                         continue;
                     }
+                }
+                Event::Mouse(mouse)
+                    if browser.drag.is_some() && !matches!(mouse.kind, MouseEventKind::Down(_)) =>
+                {
+                    browser.drag_mouse(mouse)
                 }
                 Event::Mouse(mouse)
                     if mouse.kind == MouseEventKind::Down(MouseButton::Right)
@@ -792,11 +820,13 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                         && !browser.sidebar.focused =>
                 {
                     let pos = Position::new(mouse.column, mouse.row);
-                    browser
-                        .tabs
-                        .iter()
-                        .position(|tab| tab.contains(pos))
-                        .map_or(Action::Stay, |i| browser.switch_tab(i))
+                    browser.drag = None;
+                    if let Some(i) = browser.tabs.iter().position(|tab| tab.contains(pos)) {
+                        browser.switch_tab(i)
+                    } else {
+                        browser.press_card(pos);
+                        Action::Stay
+                    }
                 }
                 Event::Mouse(_) => continue,
                 _ => Action::Stay,
@@ -808,8 +838,18 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         match action {
             Action::Stay => {}
             Action::Transitions(key, target) => match (start.transitions)(key).await {
-                Ok(rows) => browser.show_moves(rows, target),
-                Err(message) => browser.feedback = Some(message),
+                Ok(rows) => {
+                    if let Some(drag) = &mut browser.drag {
+                        drag.rows = Some(rows);
+                        drag.reset_timer();
+                    } else {
+                        browser.show_moves(rows, target);
+                    }
+                }
+                Err(message) => {
+                    browser.drag = None;
+                    browser.feedback = Some(message);
+                }
             },
             Action::MoveCard(change) => match (start.move_card)(*change).await {
                 Ok(()) => {

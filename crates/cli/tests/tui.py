@@ -481,6 +481,48 @@ def navigation(binary, deployment, width):
 
                 until(master, b"\x1b[?25l")
                 writes.clear()
+                source, target = (30, 65) if width >= 104 else (4, 43)
+
+                def mouse(button, x, y=5, release=False):
+                    return f"\x1b[<{button};{x};{y}{'m' if release else 'M'}".encode()
+
+                down = mouse(0, source)
+                drag = mouse(32, target)
+                drop = mouse(0, target, release=True)
+                move_key(down)
+                assert not requests
+                if extra:
+                    output = move_key(drag + drop + b"m")
+                    assert not requests and not writes
+                else:
+                    move_key(mouse(0, source, release=True))
+                    assert not requests
+                    move_key(down)
+                    output = move_key(drag)
+                    assert requests == [(endpoint, None)] and "→".encode() in output, (requests, output)
+                    output = move_key(drop)
+                    assert b"Begin" in output and b"Accept" in output and not requests and not writes, output
+                    move_key(b"\x1b")
+                    move_key(down)
+                    move_key(drag)
+                    move_key(b"\x1b")
+                    assert not writes
+                    move_key(down)
+                    if width < 104:
+                        move_key(mouse(32, width))
+                        output = until(master, b"\x1b[?25l")
+                        assert b"Done" in output and "×".encode() in output, output
+                        output = until(master, b"\x1b[?25l")
+                        assert b"Unmapped" in output and not requests[1:], output
+                        move_key(mouse(32, 1))
+                        output = until(master, b"\x1b[?25l")
+                        assert b"Doing" in output, output
+                        unavailable = target
+                    else:
+                        unavailable = 95
+                        move_key(mouse(32, unavailable))
+                    output = move_key(mouse(0, unavailable, release=True))
+                    assert b"Confirm" not in output and b"Review" not in output and not writes
                 output = move_key(b"m")
                 if extra:
                     assert not requests
@@ -527,8 +569,13 @@ def navigation(binary, deployment, width):
                     move_key(b"\x13")
                     assert not writes and requests[-1] == (endpoint, None)
                     move_key(b"\x1b")
-                    move_key(b"\x1b[1;2C")
-                    assert not writes
+                    output = move_key(b"\x1b[1;2C")
+                    assert b"Confirm" in output and not writes, output
+                    move_key(b"\x1b")
+                    move_key(down)
+                    move_key(drag)
+                    output = move_key(drop)
+                    assert b"Confirm" in output and not writes, output
                     move_key(b"\x13")
                     assert writes == [(endpoint, {"transition": {"id": "11"}})], writes
                     writes.clear()

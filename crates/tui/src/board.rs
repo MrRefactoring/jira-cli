@@ -134,7 +134,7 @@ impl Browser {
         })
     }
 
-    fn column(&self, index: usize) -> usize {
+    pub(super) fn column(&self, index: usize) -> usize {
         self.board
             .as_ref()
             .and_then(|b| {
@@ -173,16 +173,24 @@ impl Browser {
         true
     }
 
-    pub(super) fn draw_board(&self, frame: &mut Frame, area: Rect, board: &Board) {
+    pub(super) fn draw_board(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        board: &Board,
+    ) -> Vec<super::drag::Panel> {
         let active = self
             .selection
             .selected()
             .map_or(self.empty_column, |i| self.column(i));
         let count = board.columns.len().min(usize::from(area.width / 28).max(1));
-        let first = active
-            .saturating_sub(count / 2)
+        let first = self
+            .drag
+            .as_ref()
+            .map_or_else(|| active.saturating_sub(count / 2), |drag| drag.first)
             .min(board.columns.len() - count);
         let panels = Layout::horizontal(vec![Constraint::Fill(1); count]).split(area);
+        let mut rendered = Vec::with_capacity(count);
         let mut cards = vec![Vec::new(); count];
         let mut selected = None;
         for (i, &row) in self.visible.iter().enumerate() {
@@ -207,17 +215,31 @@ impl Browser {
         }
         for (i, items) in cards.into_iter().enumerate() {
             let col = first + i;
+            let mut style = Style::default();
+            let mut marker = "";
+            if col == active {
+                style = style.cyan();
+            } else if let Some(drag) = &self.drag
+                && let Some(rows) = &drag.rows
+            {
+                if board.available(rows, col) {
+                    marker = "→ ";
+                    style = style.green().bold();
+                    if panels[i].contains(drag.pos) {
+                        style = style.reversed();
+                    }
+                } else {
+                    marker = "× ";
+                    style = style.dim();
+                }
+            }
             let block = Block::bordered()
                 .title(format!(
-                    " {} ({}) ",
+                    " {marker}{} ({}) ",
                     clean(&board.columns[col]),
                     items.len()
                 ))
-                .border_style(if col == active {
-                    Style::new().cyan()
-                } else {
-                    Style::default()
-                });
+                .border_style(style);
             let mut state =
                 ListState::default().with_selected(if col == active { selected } else { None });
             frame.render_stateful_widget(
@@ -227,7 +249,13 @@ impl Browser {
                 panels[i],
                 &mut state,
             );
+            rendered.push(super::drag::Panel {
+                area: panels[i],
+                column: col,
+                offset: state.offset(),
+            });
         }
+        rendered
     }
 }
 
