@@ -18,6 +18,10 @@ Both commands accept the same search filters. For example, `jira tui --project O
 
 Press Tab to focus the sidebar, including on narrow terminals. Press `[` to hide or show it. Use ↑/↓ or `j`/`k` to move, Enter to toggle a section or open a selection, and ← or `h` to return to the section heading and collapse it. Tab or Esc returns to the issues. Each section loads on first expansion. Press `r` in the sidebar to reload the current section.
 
+With the sidebar focused, press `/`, type a search term and press Enter. Submit an empty term to clear the search. Esc cancels an edit or a pending request. A new search replaces the previous request. Search terms stay in memory.
+
+The browser requests up to 50 entries at a time for Cloud projects, Cloud filters and boards on both deployments. Move down to the last loaded entry to fetch more. Jira searches those sections by name and can also match project keys. Data Center lists projects in one response. Its project picker searches up to 100 matches. For more matches the browser filters the full project list locally. Use a numeric ID for Data Center filters. Favorites and saved queries use local matching.
+
 | Section | Opens |
 | --- | --- |
 | My issues | All issues assigned to you or only unresolved ones |

@@ -79,10 +79,42 @@ class Jira(BaseHTTPRequestHandler):
             "/rest/api/3/filter/search": {"id": "52", "name": "Sprint"},
             "/rest/agile/1.0/board": {"id": 7, "name": "Delivery"},
         }
+        if url.path == "/rest/api/2/projects/picker":
+            params = parse_qs(url.query)
+            requests.append((url.path, params))
+            if params == {"maxResults": ["100"], "query": ["sup"]}:
+                return self.reply({"projects": [{"key": "OTHER", "name": "Other"}], "total": 101})
+            assert params == {"maxResults": ["100"], "query": ["needle"]}
+            return self.reply({"projects": [{"key": "SUP", "name": "Found"}], "total": 1})
         if url.path in pages:
-            requests.append((url.path, None))
-            return self.reply({"values": [pages[url.path]], "isLast": True, "startAt": 0,
-                               "maxResults": 50, "total": 1})
+            params = parse_qs(url.query)
+            requests.append((url.path, params))
+            offset = int(params["startAt"][0])
+            assert params["maxResults"] == ["50"]
+            field = {"/rest/api/3/project/search": "query",
+                     "/rest/api/3/filter/search": "filterName",
+                     "/rest/agile/1.0/board": "name"}[url.path]
+            name = params.get(field, [""])[0]
+            item = pages[url.path].copy()
+            if name == "slow":
+                slow_started.set()
+                if not release_slow.wait(timeout=8):
+                    return
+                item["name"] = "Outdated"
+                item["id"] = 99
+            elif name:
+                assert name == "needle" and offset == 0
+                if field == "filterName":
+                    assert params["isSubstringMatch"] == ["true"]
+                item["name"] = "Found"
+            elif offset:
+                assert offset == 1
+                item["name"] = "Another"
+            try:
+                return self.reply({"values": [item], "isLast": bool(name or offset),
+                                   "startAt": offset, "maxResults": 1, "total": 1 if name else 2})
+            except (BrokenPipeError, ConnectionResetError):
+                return
         if url.path.endswith("/filter/42"):
             requests.append((url.path, None))
             return self.reply({"errorMessages": ["Unavailable"]}, server.filter_error)
@@ -300,6 +332,29 @@ def navigation(binary, deployment, width):
                 ]):
                     os.write(master, b"\t" + (b"hhj" if index else b"") + b"\r")
                     until(master, label)
+                    if index == 5 or (deployment == "cloud" and index in (3, 4)):
+                        assert requests[-1][1]["startAt"] == ["0"], requests
+                        os.write(master, b"j")
+                        until(master, b"Another")
+                        assert requests[-1][1]["startAt"] == ["1"], requests
+                    if index == 5:
+                        slow_started.clear()
+                        release_slow.clear()
+                        os.write(master, b"/slow\r")
+                        assert slow_started.wait(timeout=4), requests
+                    if index >= 4 or (index == 3 and deployment == "cloud"):
+                        os.write(master, b"/needle\r")
+                        until(master, b"Found")
+                        release_slow.set()
+                        if index == 4:
+                            if deployment == "dc":
+                                os.write(master, b"/sup\r")
+                                until(master, b"Support")
+                                assert requests[-1] == ("/rest/api/2/project", None), requests
+                            else:
+                                os.write(master, b"/\r")
+                                until(master, b"Support")
+                                assert requests[-1][1] == {"startAt": ["0"], "maxResults": ["50"]}
                     os.write(master, b"j\r")
                     if index == 3 and deployment == "dc":
                         until(master, b"Filter ID")

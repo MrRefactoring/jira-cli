@@ -1,6 +1,7 @@
 use super::{Cli, Filters, Profile, Result};
-use jira::futures_util::TryStreamExt;
-use jira_rs_cli_tui::{Entry, Section, Target};
+use jira_rs_cli_tui::{Entry, NavPage, NavRequest, Section, Target};
+
+const PAGE_SIZE: i64 = 50;
 
 fn filter(name: String, id: Option<String>) -> Option<Entry> {
     let id = id?;
@@ -23,7 +24,19 @@ fn board(id: Option<i64>, name: Option<String>) -> Option<Entry> {
     ))
 }
 
-pub(super) async fn load(cli: &Cli, p: &Profile, section: Section) -> Result<Vec<Entry>> {
+fn next_offset(start: i64, size: usize, last: bool, total: Option<i64>) -> Option<i64> {
+    let next = start.checked_add(size.try_into().ok()?)?;
+    (size > 0 && !last && total.is_none_or(|n| next < n)).then_some(next)
+}
+
+pub(super) async fn load(cli: &Cli, p: &Profile, request: NavRequest) -> Result<NavPage> {
+    let NavRequest {
+        section,
+        offset,
+        query,
+    } = request;
+    let mut next = None;
+    let mut local = true;
     let dc = p.deployment == "dc";
     let mut items = Vec::new();
     match section {
@@ -38,13 +51,36 @@ pub(super) async fn load(cli: &Cli, p: &Profile, section: Section) -> Result<Vec
                 .keys()
                 .map(|name| Entry(name.clone(), Target::Query(name.clone()))),
         ),
-        Section::Filters if dc => items.push(Entry("Open by ID…".into(), Target::EnterId)),
+        Section::Filters if dc => {
+            local = false;
+            if query.is_empty() {
+                items.push(Entry("Open by ID…".into(), Target::EnterId));
+            } else if query.parse::<i64>().is_ok_and(|n| n > 0) {
+                items.push(Entry(
+                    format!("Filter {query}"),
+                    Target::Filter(query.clone()),
+                ));
+            }
+        }
         Section::Filters => {
             let client = jira::cloud::CloudClient::new(p.client(&p.deployment)?);
-            let mut stream = client.filters().get_filters_paginated().stream();
-            while let Some(f) = stream.try_next().await? {
-                items.extend(filter(f.name, f.id));
+            local = false;
+            let mut req = client
+                .filters()
+                .get_filters_paginated()
+                .start_at(offset)
+                .max_results(PAGE_SIZE);
+            if !query.is_empty() {
+                req = req.filter_name(&query).is_substring_match(true);
             }
+            let page = req.send().await?;
+            next = next_offset(
+                page.start_at,
+                page.values.len(),
+                page.is_last,
+                Some(page.total),
+            );
+            items.extend(page.values.into_iter().filter_map(|f| filter(f.name, f.id)));
         }
         Section::Favorites if dc => {
             let client = jira::server::ServerClient::new(p.client(&p.deployment)?);
@@ -72,6 +108,20 @@ pub(super) async fn load(cli: &Cli, p: &Profile, section: Section) -> Result<Vec
         }
         Section::Projects if dc => {
             let client = jira::server::ServerClient::new(p.client(&p.deployment)?);
+            if !query.is_empty() {
+                let matches = client
+                    .projects()
+                    .get_projects_picker()
+                    .query(&query)
+                    .max_results(100)
+                    .send()
+                    .await?;
+                let projects = matches.projects.unwrap_or_default();
+                if matches.total.is_none_or(|n| n <= projects.len() as i64) {
+                    items.extend(projects.into_iter().filter_map(|p| project(p.key, p.name)));
+                    return Ok(NavPage { items, next: None });
+                }
+            }
             items.extend(
                 client
                     .projects()
@@ -84,27 +134,72 @@ pub(super) async fn load(cli: &Cli, p: &Profile, section: Section) -> Result<Vec
         }
         Section::Projects => {
             let client = jira::cloud::CloudClient::new(p.client(&p.deployment)?);
-            let mut stream = client.projects().search_projects().stream();
-            while let Some(p) = stream.try_next().await? {
-                items.extend(project(p.key, p.name));
+            local = false;
+            let mut req = client
+                .projects()
+                .search_projects()
+                .start_at(offset)
+                .max_results(PAGE_SIZE);
+            if !query.is_empty() {
+                req = req.query(&query);
             }
+            let page = req.send().await?;
+            next = next_offset(
+                page.start_at,
+                page.values.len(),
+                page.is_last,
+                Some(page.total),
+            );
+            items.extend(
+                page.values
+                    .into_iter()
+                    .filter_map(|p| project(p.key, p.name)),
+            );
         }
         Section::Boards if dc => {
             let client = jira::server::ServerClient::new(p.client(&p.deployment)?);
-            let mut stream = client.board().get_all_boards().stream();
-            while let Some(b) = stream.try_next().await? {
-                items.extend(board(b.id, b.name));
+            local = false;
+            let mut req = client
+                .board()
+                .get_all_boards()
+                .start_at(offset)
+                .max_results(PAGE_SIZE);
+            if !query.is_empty() {
+                req = req.name(&query);
             }
+            let page = req.send().await?;
+            next = next_offset(page.start_at, page.values.len(), page.is_last, page.total);
+            items.extend(page.values.into_iter().filter_map(|b| board(b.id, b.name)));
         }
         Section::Boards => {
             let client = jira::agile::AgileClient::new(p.client(&p.deployment)?);
-            let mut stream = client.board().get_all_boards().stream();
-            while let Some(b) = stream.try_next().await? {
-                items.extend(board(b.id, b.name));
+            local = false;
+            let mut req = client
+                .board()
+                .get_all_boards()
+                .start_at(offset)
+                .max_results(PAGE_SIZE);
+            if !query.is_empty() {
+                req = req.name(&query);
             }
+            let page = req.send().await?;
+            next = next_offset(
+                page.start_at,
+                page.values.len(),
+                page.is_last,
+                Some(page.total),
+            );
+            items.extend(page.values.into_iter().filter_map(|b| board(b.id, b.name)));
         }
     }
-    Ok(items)
+    if local && !query.is_empty() {
+        let needle = query.to_lowercase();
+        items.retain(|entry| entry.0.to_lowercase().contains(&needle));
+    }
+    Ok(NavPage {
+        items,
+        next: next.filter(|&n| n > offset),
+    })
 }
 
 pub(super) async fn resolve(cli: &Cli, p: &Profile, target: Target) -> Result<(Filters, String)> {

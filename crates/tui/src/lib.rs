@@ -3,7 +3,7 @@ mod navigation;
 use completion::Hints;
 pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
 use jira::jql::parser::{TokenKind, parse};
-pub use navigation::{Entry, Section, Target};
+pub use navigation::{Entry, NavPage, NavRequest, Section, Target};
 use ratatui::{
     crossterm::{
         ExecutableCommand,
@@ -430,7 +430,7 @@ enum Action {
     Stay,
     Quit,
     Reset,
-    Load(Section),
+    Load(NavRequest),
     Open(Target),
     Search(String),
     Validate,
@@ -448,6 +448,17 @@ impl Drop for Screen {
     }
 }
 
+async fn until_input<T>(
+    future: &mut (impl Future<Output = Result<T>> + Unpin),
+) -> Result<Option<Result<T>>> {
+    while !event::poll(Duration::ZERO)? {
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(16), &mut *future).await {
+            return Ok(Some(result));
+        }
+    }
+    Ok(None)
+}
+
 pub struct Start {
     pub query: String,
     pub rows: Vec<Value>,
@@ -456,7 +467,7 @@ pub struct Start {
 
 pub async fn browse<F: Future<Output = Result<Response>>>(
     start: Start,
-    load: impl AsyncFn(Section) -> Result<Vec<Entry>>,
+    load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target) -> Result<(String, Vec<Value>)>,
     mut reset: Option<impl FnOnce() -> Result<()>>,
     mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
@@ -476,8 +487,16 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     let interval = Duration::from_secs(u64::from(start.refresh_seconds));
     let mut last = Instant::now();
     let mut pending = None;
+    let mut navigation: Option<(NavRequest, _)> = None;
     'screen: loop {
         terminal.draw(|frame| browser.draw(frame))?;
+        if let Some((request, future)) = &mut navigation
+            && let Some(result) = until_input(future).await?
+        {
+            browser.sidebar.loaded(request.clone(), result.ok());
+            navigation = None;
+            continue 'screen;
+        }
         let request = browser.hints.request();
         if let Some((key, delay)) = request {
             if pending.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -491,14 +510,10 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 ));
             }
             let (key, future) = pending.as_mut().unwrap();
-            while !event::poll(Duration::ZERO)? {
-                if let Ok(result) =
-                    tokio::time::timeout(Duration::from_millis(16), future.as_mut()).await
-                {
-                    browser.hints.receive(key.clone(), result.ok());
-                    pending = None;
-                    continue 'screen;
-                }
+            if let Some(result) = until_input(future).await? {
+                browser.hints.receive(key.clone(), result.ok());
+                pending = None;
+                continue 'screen;
             }
         } else {
             pending = None;
@@ -514,11 +529,15 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 _ => Action::Stay,
             }
         };
+        if !browser.sidebar.loading {
+            navigation = None;
+        }
         match action {
             Action::Stay => {}
             Action::Quit => return Ok(()),
-            Action::Load(section) => {
-                browser.sidebar.loaded(section, load(section).await.ok());
+            Action::Load(request) => {
+                browser.sidebar.loading = true;
+                navigation = Some((request.clone(), Box::pin(load(request))));
             }
             Action::Open(target) => match open(target).await {
                 Ok((query, rows)) => {

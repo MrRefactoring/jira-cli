@@ -27,7 +27,21 @@ pub enum Target {
 
 pub struct Entry(pub String, pub Target);
 
+#[derive(Clone)]
+pub struct NavRequest {
+    pub section: Section,
+    pub offset: i64,
+    pub query: String,
+}
+
+pub struct NavPage {
+    pub items: Vec<Entry>,
+    pub next: Option<i64>,
+}
+
 struct Group {
+    query: String,
+    next: Option<i64>,
     section: Section,
     title: &'static str,
     entries: Option<Vec<Entry>>,
@@ -35,6 +49,14 @@ struct Group {
 }
 
 impl Group {
+    fn request(&self, offset: i64) -> Action {
+        Action::Load(NavRequest {
+            section: self.section,
+            offset,
+            query: self.query.clone(),
+        })
+    }
+
     fn len(&self) -> usize {
         1 + if self.expanded {
             self.entries.as_ref().map_or(0, Vec::len)
@@ -50,6 +72,8 @@ pub(super) struct Sidebar {
     pub focused: bool,
     pub hidden: bool,
     input: Option<String>,
+    search: Option<String>,
+    pub loading: bool,
     error: Option<&'static str>,
 }
 
@@ -68,6 +92,8 @@ impl Default for Sidebar {
         .map(|(section, title)| Group {
             section,
             title,
+            query: String::new(),
+            next: None,
             entries: None,
             expanded: false,
         })
@@ -78,6 +104,8 @@ impl Default for Sidebar {
             focused: false,
             hidden: false,
             input: None,
+            search: None,
+            loading: false,
             error: None,
         }
     }
@@ -101,7 +129,14 @@ impl Sidebar {
             } else {
                 ""
             };
-            lines.push(Line::from(format!("{arrow} {}{empty}", group.title).bold()));
+            let suffix = if group.query.is_empty() {
+                String::new()
+            } else {
+                format!(" /{}", clean(&group.query))
+            };
+            lines.push(Line::from(
+                format!("{arrow} {}{suffix}{empty}", group.title).bold(),
+            ));
             if group.expanded
                 && let Some(entries) = &group.entries
             {
@@ -126,24 +161,39 @@ impl Sidebar {
     }
 
     pub fn hint(&self) -> String {
+        if let Some(query) = &self.search {
+            return format!(" Search: {}▏  Enter Apply  Esc Cancel", clean(query));
+        }
+        if self.loading {
+            return " Loading…  Esc Cancel  / Search".into();
+        }
         if let Some(id) = &self.input {
             return format!(" Filter ID: {id}▏  Enter Open  Esc Cancel");
         }
         self.error
-            .unwrap_or(
-                " ↑↓ Move  Enter Open/toggle  ← Collapse  r Reload  Tab Issues  [ Hide  q Quit",
-            )
+            .unwrap_or(" ↑↓ Move  Enter Open  / Search  ← Collapse  r Reload  Tab Issues  q Quit")
             .into()
     }
 
-    pub fn loaded(&mut self, section: Section, entries: Option<Vec<Entry>>) {
-        if let Some(group) = self.groups.iter_mut().find(|g| g.section == section) {
-            if let Some(items) = entries {
-                group.entries = Some(items);
-                group.expanded = true;
-            } else {
-                self.error = Some(" Could not load section. Press r to retry.");
+    pub fn loaded(&mut self, request: NavRequest, page: Option<NavPage>) {
+        self.loading = false;
+        let Some(page) = page else {
+            self.error = Some(" Could not load section. Press r to retry.");
+            return;
+        };
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|g| g.section == request.section)
+        {
+            if request.offset == 0 {
+                group.entries = Some(page.items);
+                group.query = request.query;
+            } else if let Some(entries) = &mut group.entries {
+                entries.extend(page.items);
             }
+            group.next = page.next;
+            group.expanded = true;
         }
     }
 
@@ -154,6 +204,15 @@ impl Sidebar {
     pub fn key(&mut self, code: KeyCode) -> Action {
         use KeyCode::*;
         self.error = None;
+        if self.loading {
+            if matches!(code, Down | Char('j') | Char('r')) {
+                return Action::Stay;
+            }
+            self.loading = false;
+            if code == Esc {
+                return Action::Stay;
+            }
+        }
         if let Some(id) = &mut self.input {
             match code {
                 Char(c) if c.is_ascii_digit() && id.len() < 19 => id.push(c),
@@ -178,7 +237,29 @@ impl Sidebar {
                 start += g.len();
                 continue;
             }
+            if let Some(query) = &mut self.search {
+                match code {
+                    Char(c) if !c.is_control() => query.push(c),
+                    Backspace => {
+                        query.pop();
+                    }
+                    Esc => self.search = None,
+                    Enter => {
+                        let query = query.trim().to_owned();
+                        self.search = None;
+                        self.state.select(Some(start));
+                        return Action::Load(NavRequest {
+                            section: g.section,
+                            offset: 0,
+                            query,
+                        });
+                    }
+                    _ => {}
+                }
+                return Action::Stay;
+            }
             match code {
+                Char('/') => self.search = Some(String::new()),
                 Char('q') => return Action::Quit,
                 Esc | Tab | BackTab => self.focused = false,
                 Char('[') => {
@@ -186,7 +267,17 @@ impl Sidebar {
                     self.focused = false;
                 }
                 Up | Char('k') => self.state.select(Some(pos.saturating_sub(1))),
-                Down | Char('j') => self.state.select(Some((pos + 1).min(last))),
+                Down | Char('j') => {
+                    let end = start + g.len() - 1;
+                    if g.expanded
+                        && pos + 1 >= end
+                        && let Some(offset) = g.next
+                    {
+                        self.state.select(Some(end));
+                        return g.request(offset);
+                    }
+                    self.state.select(Some((pos + 1).min(last)));
+                }
                 Home | Char('g') => self.state.select(Some(0)),
                 End | Char('G') => self.state.select(Some(last)),
                 Left | Char('h') => {
@@ -197,11 +288,11 @@ impl Sidebar {
                 }
                 Char('r') => {
                     self.state.select(Some(start));
-                    return Action::Load(g.section);
+                    return g.request(0);
                 }
                 Enter | Right | Char('l') if pos == start => {
                     if g.entries.is_none() {
-                        return Action::Load(g.section);
+                        return g.request(0);
                     }
                     g.expanded = code != Enter || !g.expanded;
                 }
