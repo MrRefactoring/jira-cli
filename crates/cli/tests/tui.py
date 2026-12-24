@@ -78,9 +78,14 @@ class Jira(BaseHTTPRequestHandler):
                                ]}})
         if url.path == "/rest/agile/1.0/board/7/sprint":
             requests.append((url.path, None))
-            assert parse_qs(url.query)["state"] == ["active"]
-            active = [{"id": sid, "name": f"Week {sid}", "state": "active"} for sid in server.sprints]
-            return self.reply({"values": active, "startAt": 0, "total": len(active),
+            params = parse_qs(url.query)
+            values = [{"id": sid, "name": f"Week {sid}", "state": "active"} for sid in server.sprints]
+            if "state" in params:
+                assert params["state"] == ["active"]
+            else:
+                values.extend([{"id": 31, "name": "Planning", "state": "future"},
+                               {"id": 10, "name": "Finished", "state": "closed"}])
+            return self.reply({"values": values, "startAt": 0, "total": len(values),
                                "maxResults": 50, "isLast": True})
         if url.path.endswith(("/issue", "/backlog")) and "/board/7/" in url.path:
             requests.append((url.path, parse_qs(url.query).get("jql", [None])[0]))
@@ -416,6 +421,13 @@ def navigation(binary, deployment, width):
             try:
                 output = until(master, b"\x1b[?25l")
                 assert (b"Week 9" if deployment == "cloud" else b"Kanban") in output, output
+                for tab in (b"1 Board", b"List", b"Backlog", b"Sprints"):
+                    assert tab in output, (tab, output[:700])
+                if deployment == "dc":
+                    before = requests.copy()
+                    os.write(master, b"4")
+                    until(master, b"\x1b[?25l")
+                    assert requests == before
                 suffix = "/sprint/9/issue" if deployment == "cloud" else "/issue"
                 assert requests[-1][0] == board_path + suffix, requests
                 if deployment == "cloud":
@@ -444,6 +456,22 @@ def navigation(binary, deployment, width):
                 output = check_board(b"r", [], "/backlog")
                 assert b"Backlog" in output and b"Alpha" in output, output
                 check_board(b"r", [24], "/sprint/24/issue")
+                requests.clear()
+                os.write(master, b"2")
+                output = until(master, b"\x1b[?25l")
+                assert b"Issues" in output and not requests, requests
+                os.write(master, b"\x1b[<0;5;3M")
+                output = until(master, b"\x1b[?25l")
+                assert b"Doing" in output and not requests, requests
+                check_board(b"3", [24], "/backlog")
+                check_board(b"r", [25], "/backlog")
+                requests.clear()
+                os.write(master, b"\x1b[<0;46;3M")
+                output = until(master, b"\x1b[?25l")
+                assert b"Planning" in output and b"Finished" in output, output
+                assert requests == [("/rest/agile/1.0/board/7/configuration", None),
+                                    ("/rest/agile/1.0/board/7/sprint", None)], requests
+                check_board(b"1", [25], "/sprint/25/issue")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0

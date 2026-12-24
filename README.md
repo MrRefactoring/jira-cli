@@ -31,6 +31,17 @@ The browser requests up to 50 entries at a time for Cloud projects, Cloud filter
 | Projects | Issues in the selected project |
 | Boards | Kanban columns, active Scrum sprints or the Scrum backlog |
 
+Click a tab or press its number while the board has focus. Press Tab first if the sidebar has focus.
+
+| Key | Tab | Contents |
+| --- | --- | --- |
+| `1` | Board | Cards grouped by column |
+| `2` | List | The same issues in a table, with the current selection |
+| `3` | Backlog | Issues in the board's backlog |
+| `4` | Sprints | Sprint names, IDs and states on Scrum boards. Press Enter for details. |
+
+Board and List share the loaded issues. Switching between them makes no Jira request. Refresh keeps the selected tab. Reopening the board uses the default view for its type.
+
 The board view uses Jira's column order and status mappings. Cards with an unknown status appear under **Unmapped**. Use ←/→ or `h`/`l` to change columns, ↑/↓ or `k`/`j` to select a card, and Enter to view details. These keys only change the selection. Counts reflect the loaded issues after local filtering. The default window is 100 issues.
 
 If multiple sprints are active, the Scrum board opens with their combined issues. Press `s` to cycle through individual sprints and back to the combined view. Press `Shift+S` to cycle in reverse. Refresh keeps the selected sprint while it is active. If it ends, the board shows the remaining active sprints. With no active sprint, the browser opens the backlog and displays **No active sprint**.

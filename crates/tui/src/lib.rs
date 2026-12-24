@@ -1,5 +1,5 @@
 mod board;
-pub use board::Board;
+pub use board::{Board, BoardRequest, BoardTab};
 mod completion;
 mod navigation;
 use completion::Hints;
@@ -10,7 +10,8 @@ use ratatui::{
     crossterm::{
         ExecutableCommand,
         event::{
-            self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+            self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+            KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEventKind,
             PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
     },
@@ -48,6 +49,7 @@ struct Browser {
     sidebar: navigation::Sidebar,
     board: Option<Board>,
     empty_column: usize,
+    tabs: [Rect; 4],
     mode: Mode,
     rows: Vec<Value>,
     visible: Vec<usize>,
@@ -80,6 +82,7 @@ impl Browser {
             sidebar: navigation::Sidebar::default(),
             board: None,
             empty_column: 0,
+            tabs: [Rect::default(); 4],
             mode: Mode::Browse,
             rows,
             visible: vec![],
@@ -141,12 +144,16 @@ impl Browser {
 
     fn reload(&self) -> Action {
         match &self.board {
-            Some(board) => Action::ReloadBoard(board.id, board.selected_sprint),
+            Some(board) => Action::ReloadBoard(board.request),
             None => Action::Search(self.query.clone()),
         }
     }
 
     fn set_view(&mut self, view: View) {
+        if self.board.as_ref().map(|b| b.tab) != view.board.as_ref().map(|b| b.tab) {
+            self.filter.clear();
+            self.detail = false;
+        }
         self.board = view.board;
         self.empty_column = 0;
         self.search_failed = false;
@@ -233,10 +240,22 @@ impl Browser {
             None => info.yellow(),
         };
         frame.render_widget(Paragraph::new(message), second);
+        let body = if let Some(board) = &self.board
+            && self.mode == Mode::Browse
+        {
+            let [tabs, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
+            self.tabs = board.draw_tabs(frame, tabs);
+            rest
+        } else {
+            self.tabs = [Rect::default(); 4];
+            body
+        };
         let content = self.sidebar.draw(frame, body, self.detail);
         let [left, right] = if self.detail {
             [Rect::default(), content]
         } else if let Some(board) = &self.board
+            && board.tab == BoardTab::Board
             && !board.columns.is_empty()
         {
             if !content.is_empty() {
@@ -258,13 +277,25 @@ impl Browser {
                     label(r, "summary").into(),
                 ]))
             });
+            let kind = if self
+                .board
+                .as_ref()
+                .is_some_and(|b| b.tab == BoardTab::Sprints)
+            {
+                "Sprints"
+            } else {
+                "Issues"
+            };
             let block = Block::bordered().title(format!(
-                " Issues  {} / {} ",
+                " {kind}  {} / {} ",
                 self.visible.len(),
                 self.rows.len()
             ));
             if self.visible.is_empty() {
-                frame.render_widget(Paragraph::new(" No matching issues").block(block), left);
+                frame.render_widget(
+                    Paragraph::new(format!(" No matching {}", kind.to_lowercase())).block(block),
+                    left,
+                );
             } else {
                 frame.render_stateful_widget(
                     List::new(items)
@@ -313,7 +344,12 @@ impl Browser {
             Mode::Browse if self.board.as_ref().is_some_and(|b| b.sprints.len() > 1) => {
                 " Tab Menu  s/S Sprint  ←→ Columns  ↑↓ Cards  Enter Details  r Refresh  q Quit"
             }
-            Mode::Browse if self.board.as_ref().is_some_and(|b| !b.columns.is_empty()) => {
+            Mode::Browse
+                if self
+                    .board
+                    .as_ref()
+                    .is_some_and(|b| b.tab == BoardTab::Board && !b.columns.is_empty()) =>
+            {
                 " Tab Menu  ←→ Columns  ↑↓ Cards  Enter Details  / Find  r Refresh  q Quit"
             }
             Mode::Browse => {
@@ -421,11 +457,20 @@ impl Browser {
             return self.sidebar.key(key.code);
         }
         if !ctrl
+            && let Char(c @ '1'..='4') = key.code
+            && self.board.is_some()
+        {
+            return self.switch_tab(c as usize - '1' as usize);
+        }
+        if !ctrl
             && let Char(c @ ('s' | 'S')) = key.code
             && let Some(board) = &self.board
             && board.sprints.len() > 1
         {
-            return Action::ReloadBoard(board.id, board.cycle(c == 'S'));
+            return Action::ReloadBoard(BoardRequest {
+                sprint: board.cycle(c == 'S'),
+                ..board.request
+            });
         }
         if self.board_key(key.code) {
             return Action::Stay;
@@ -483,16 +528,20 @@ enum Action {
     Reset,
     Load(NavRequest),
     Open(Target),
-    ReloadBoard(i64, Option<i64>),
+    ReloadBoard(BoardRequest),
     Search(String),
     Validate,
 }
 
 struct Screen {
+    mouse: bool,
     enhanced: bool,
 }
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.mouse {
+            let _ = std::io::stdout().execute(DisableMouseCapture);
+        }
         if self.enhanced {
             let _ = std::io::stdout().execute(PopKeyboardEnhancementFlags);
         }
@@ -535,7 +584,8 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     browser.board = start.view.board;
     browser.offer_reset = reset.is_some();
     let mut terminal = ratatui::try_init()?;
-    let _screen = Screen {
+    let mut screen = Screen {
+        mouse: false,
         enhanced: std::io::stdout()
             .execute(PushKeyboardEnhancementFlags(
                 KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
@@ -547,6 +597,14 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     let mut pending = None;
     let mut navigation: Option<(NavRequest, _)> = None;
     'screen: loop {
+        if screen.mouse != browser.board.is_some() {
+            if screen.mouse {
+                std::io::stdout().execute(DisableMouseCapture)?;
+            } else {
+                std::io::stdout().execute(EnableMouseCapture)?;
+            }
+            screen.mouse = browser.board.is_some();
+        }
         terminal.draw(|frame| browser.draw(frame))?;
         if let Some((request, future)) = &mut navigation
             && let Some(result) = until_input(future).await?
@@ -584,6 +642,18 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         } else {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => browser.key(key),
+                Event::Mouse(mouse)
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && !browser.sidebar.focused =>
+                {
+                    let pos = Position::new(mouse.column, mouse.row);
+                    browser
+                        .tabs
+                        .iter()
+                        .position(|tab| tab.contains(pos))
+                        .map_or(Action::Stay, |i| browser.switch_tab(i))
+                }
+                Event::Mouse(_) => continue,
                 _ => Action::Stay,
             }
         };
@@ -597,8 +667,8 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 browser.sidebar.loading = true;
                 navigation = Some((request.clone(), Box::pin(load(request))));
             }
-            Action::ReloadBoard(id, sprint) => {
-                match open(Target::Board(id, sprint), false).await {
+            Action::ReloadBoard(request) => {
+                match open(Target::Board(request), false).await {
                     Ok(view) => browser.set_view(view),
                     Err(_) => browser.search_failed = true,
                 }

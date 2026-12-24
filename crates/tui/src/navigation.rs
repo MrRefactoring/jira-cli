@@ -21,7 +21,7 @@ pub enum Target {
     Query(String),
     Filter(String),
     Project(String),
-    Board(i64, Option<i64>),
+    Board(super::BoardRequest),
     EnterId,
 }
 

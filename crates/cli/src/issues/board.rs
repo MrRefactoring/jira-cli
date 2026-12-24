@@ -1,6 +1,6 @@
 use super::{Cli, Filters, Profile, Result, Search, fields, normalize};
 use jira::futures_util::{StreamExt, TryStreamExt};
-use jira_rs_cli_tui::{Board, View};
+use jira_rs_cli_tui::{Board, BoardRequest, BoardTab, View};
 use std::collections::HashMap;
 
 pub(super) async fn load(
@@ -8,9 +8,9 @@ pub(super) async fn load(
     p: &Profile,
     search: &Search,
     selected: &fields::Selected,
-    id: i64,
-    requested: Option<i64>,
+    mut request: BoardRequest,
 ) -> Result<(Filters, View)> {
+    let id = request.id;
     let client = p.client(&p.deployment)?;
     let server = jira::server::ServerClient::new(client.clone());
     let cloud = jira::agile::AgileClient::new(client);
@@ -36,8 +36,16 @@ pub(super) async fn load(
     let mut sprints = Vec::new();
     let mut sprint = None;
     let mut combined = None;
-    let mut backlog = false;
-    let title = if config["type"].as_str() == Some("scrum") {
+    let scrum = config["type"].as_str() == Some("scrum");
+    let mut tab = request.tab.unwrap_or(BoardTab::Board);
+    let title = if tab == BoardTab::Sprints {
+        if !scrum {
+            return Err("Sprints require a Scrum board".into());
+        }
+        format!("{name} · Sprints")
+    } else if tab == BoardTab::Backlog {
+        format!("{name} · Backlog")
+    } else if scrum {
         let active = if dc {
             server
                 .board()
@@ -63,11 +71,16 @@ pub(super) async fn load(
         let selected_index = if active.len() == 1 {
             Some(0)
         } else {
-            sprints.iter().position(|&sid| Some(sid) == requested)
+            sprints.iter().position(|&sid| Some(sid) == request.sprint)
         };
-        if active.is_empty() {
-            backlog = true;
+        request.sprint = selected_index
+            .filter(|_| active.len() > 1)
+            .map(|i| sprints[i]);
+        if active.is_empty() && request.tab.is_none() {
+            tab = BoardTab::Backlog;
             format!("{name} · Backlog · No active sprint")
+        } else if active.is_empty() {
+            format!("{name} · No active sprint")
         } else if let Some(i) = selected_index {
             let sid = sprints[i];
             sprint = Some(sid);
@@ -91,7 +104,9 @@ pub(super) async fn load(
     };
     let mut columns = Vec::new();
     let mut statuses = HashMap::new();
-    if !backlog && let Some(configured) = config["columnConfig"]["columns"].as_array() {
+    if tab.issues()
+        && let Some(configured) = config["columnConfig"]["columns"].as_array()
+    {
         for column in configured {
             let index = columns.len();
             columns.push(column["name"].as_str().unwrap_or("Unnamed").to_string());
@@ -105,9 +120,10 @@ pub(super) async fn load(
         }
     }
     let mut board = Board {
-        id,
+        request,
+        tab,
+        scrum,
         title,
-        selected_sprint: sprint.filter(|_| sprints.len() > 1),
         sprints,
         columns,
         positions: HashMap::new(),
@@ -121,6 +137,47 @@ pub(super) async fn load(
             .page_size
             .map_or(limit.min(100) as u32, |v| v.get()),
     );
+    if tab == BoardTab::Sprints {
+        let start = offset.try_into()?;
+        let mut stream = if dc {
+            server
+                .board()
+                .get_all_sprints(id)
+                .start_at(start)
+                .max_results(size)
+                .stream()
+                .map_ok(serde_json::to_value)
+                .boxed()
+        } else {
+            cloud
+                .board()
+                .get_all_sprints(id)
+                .start_at(start)
+                .max_results(size)
+                .stream()
+                .map_ok(serde_json::to_value)
+                .boxed()
+        };
+        while rows.len() < limit {
+            let Some(item) = stream.try_next().await? else {
+                break;
+            };
+            let mut row = item?;
+            let sid = row["id"].as_i64().ok_or("Sprint has no ID")?;
+            row["key"] = format!("#{sid}").into();
+            row["summary"] = row["name"].take();
+            row["status"] = row["state"].take();
+            rows.push(row);
+        }
+        return Ok((
+            filters,
+            View {
+                query,
+                rows,
+                board: Some(board),
+            },
+        ));
+    }
     let mut wire = selected.wire.clone();
     for field in ["summary", "status"] {
         if !wire.iter().any(|f| f == field || f == "*all") {
@@ -136,7 +193,7 @@ pub(super) async fn load(
                 .max_results(size)
                 .start_at(offset.try_into()?)
                 .stream(),
-            None if backlog => server
+            None if tab == BoardTab::Backlog => server
                 .board()
                 .get_issues_for_backlog(id)
                 .fields(wire)
@@ -166,7 +223,7 @@ pub(super) async fn load(
                 .fields(wire)
                 .max_results(size)
                 .stream(),
-            None if backlog => cloud
+            None if tab == BoardTab::Backlog => cloud
                 .board()
                 .get_issues_for_backlog(id)
                 .fields(wire)

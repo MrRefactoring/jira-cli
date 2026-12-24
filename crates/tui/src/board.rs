@@ -1,4 +1,4 @@
-use super::{Browser, clean, label};
+use super::{Action, Browser, clean, label};
 use ratatui::{
     crossterm::event::KeyCode,
     prelude::*,
@@ -6,21 +6,88 @@ use ratatui::{
 };
 use std::collections::HashMap;
 
-pub struct Board {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BoardTab {
+    Board,
+    List,
+    Backlog,
+    Sprints,
+}
+
+impl BoardTab {
+    const ALL: [Self; 4] = [Self::Board, Self::List, Self::Backlog, Self::Sprints];
+
+    pub fn issues(self) -> bool {
+        matches!(self, Self::Board | Self::List)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct BoardRequest {
     pub id: i64,
+    pub tab: Option<BoardTab>,
+    pub sprint: Option<i64>,
+}
+
+impl BoardRequest {
+    pub fn new(id: i64) -> Self {
+        Self {
+            id,
+            tab: None,
+            sprint: None,
+        }
+    }
+}
+
+pub struct Board {
+    pub request: BoardRequest,
+    pub tab: BoardTab,
+    pub scrum: bool,
     pub title: String,
     pub sprints: Vec<i64>,
-    pub selected_sprint: Option<i64>,
     pub columns: Vec<String>,
     pub positions: HashMap<String, usize>,
 }
 
 impl Board {
+    fn enabled(&self, tab: BoardTab) -> bool {
+        tab != BoardTab::Sprints || self.scrum
+    }
+
+    pub(super) fn draw_tabs(&self, frame: &mut Frame, area: Rect) -> [Rect; 4] {
+        let width = (area.width / 4).min(14);
+        let mut tabs = [Rect::default(); 4];
+        for (i, tab) in BoardTab::ALL.into_iter().enumerate() {
+            let rect = Rect::new(area.x + width * i as u16, area.y, width, area.height);
+            tabs[i] = rect;
+            let label = match width {
+                10.. => ["1 Board", "2 List", "3 Backlog", "4 Sprints"],
+                8.. => ["1 Board", "2 List", "3 Back…", "4 Spr…"],
+                5.. => ["1 Bd", "2 Li", "3 Bl", "4 Sp"],
+                _ => ["1", "2", "3", "4"],
+            }[i];
+            let style = if !self.enabled(tab) {
+                Style::new().dim()
+            } else if self.tab == tab {
+                Style::new().cyan().bold().reversed()
+            } else {
+                Style::new()
+            };
+            frame.render_widget(
+                ratatui::widgets::Paragraph::new(label)
+                    .centered()
+                    .style(style),
+                rect,
+            );
+        }
+        tabs
+    }
+
     pub(super) fn cycle(&self, reverse: bool) -> Option<i64> {
         let index = self
             .sprints
             .iter()
-            .position(|&id| Some(id) == self.selected_sprint);
+            .position(|&id| Some(id) == self.request.sprint);
         let next = match (index, reverse) {
             (None, false) => 0,
             (None, true) => self.sprints.len().checked_sub(1)?,
@@ -32,6 +99,32 @@ impl Board {
 }
 
 impl Browser {
+    pub(super) fn switch_tab(&mut self, index: usize) -> Action {
+        let Some(board) = &mut self.board else {
+            return Action::Stay;
+        };
+        let tab = BoardTab::ALL[index];
+        if !board.enabled(tab) {
+            return Action::Stay;
+        }
+        self.detail = false;
+        if tab == board.tab {
+            return Action::Stay;
+        }
+        if tab.issues() && board.tab.issues() {
+            board.tab = tab;
+            board.request.tab = Some(tab);
+            if self.selection.selected().is_none() && !self.visible.is_empty() {
+                self.selection.select(Some(0));
+            }
+            return Action::Stay;
+        }
+        Action::ReloadBoard(BoardRequest {
+            tab: Some(tab),
+            ..board.request
+        })
+    }
+
     fn column(&self, index: usize) -> usize {
         self.board
             .as_ref()
@@ -48,7 +141,7 @@ impl Browser {
         let Some(board) = &self.board else {
             return false;
         };
-        if board.columns.is_empty() || self.detail {
+        if board.tab != BoardTab::Board || board.columns.is_empty() || self.detail {
             return false;
         }
         let selected = self.selection.selected();
@@ -135,6 +228,43 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn narrow_tabs_have_distinct_click_targets_and_keep_the_selection() {
+        let mut browser = Browser::new(
+            "filter = 42".into(),
+            vec![json!({"key":"A-1"}), json!({"key":"A-2"})],
+        );
+        browser.board = Some(Board {
+            request: BoardRequest::new(1),
+            tab: BoardTab::Board,
+            scrum: true,
+            sprints: vec![],
+            title: "Test".into(),
+            columns: vec!["Ready".into()],
+            positions: HashMap::new(),
+        });
+        browser.selection.select(Some(1));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(32, 12)).unwrap();
+        terminal.draw(|frame| browser.draw(frame)).unwrap();
+        for (i, rect) in browser.tabs.iter().enumerate() {
+            assert_eq!(*rect, Rect::new(i as u16 * 8, 2, 8, 1));
+            let text: String = (rect.x..rect.right())
+                .map(|x| terminal.backend().buffer()[(x, rect.y)].symbol())
+                .collect();
+            assert_eq!(text.trim(), ["1 Board", "2 List", "3 Back…", "4 Spr…"][i]);
+        }
+        assert!(matches!(browser.switch_tab(1), Action::Stay));
+        assert_eq!(browser.selected().unwrap()["key"], "A-2");
+        assert_eq!(browser.board.as_ref().unwrap().tab, BoardTab::List);
+        assert!(matches!(
+            browser.switch_tab(3),
+            Action::ReloadBoard(BoardRequest {
+                tab: Some(BoardTab::Sprints),
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn moves_within_status_groups_and_through_empty_columns() {
         let mut browser = Browser::new(
             "filter = 42".into(),
@@ -145,9 +275,11 @@ mod tests {
             ],
         );
         browser.board = Some(Board {
-            id: 1,
+            request: BoardRequest::new(1),
+            tab: BoardTab::Board,
+            scrum: false,
             sprints: vec![],
-            selected_sprint: None,
+
             title: "Delivery".into(),
             columns: vec!["Ready".into(), "Doing".into(), "Done".into()],
             positions: HashMap::from([("A-1".into(), 0), ("A-2".into(), 2), ("A-3".into(), 0)]),

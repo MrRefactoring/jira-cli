@@ -97,10 +97,10 @@ impl Search {
                 .await?;
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(rows)
             };
-            use jira_rs_cli_tui::{Target, View};
+            use jira_rs_cli_tui::{BoardRequest, Target, View};
             let open = async |target, save: bool| {
-                let (next, view) = if let Target::Board(id, sprint) = target {
-                    super::board::load(cli, &p, self, &selected, id, sprint).await?
+                let (next, view) = if let Target::Board(request) = target {
+                    super::board::load(cli, &p, self, &selected, request).await?
                 } else {
                     let (next, query) = super::navigation::resolve(cli, &p, target).await?;
                     let rows = search(query.clone()).await?;
@@ -119,7 +119,7 @@ impl Search {
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(view)
             };
             let initial = if let Some(id) = filters.board {
-                open(Target::Board(id, None), false).await
+                open(Target::Board(BoardRequest::new(id)), false).await
             } else {
                 search(jql.clone()).await.map(|rows| View {
                     query: jql,

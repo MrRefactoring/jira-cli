@@ -1,5 +1,5 @@
 use super::{Cli, Filters, Profile, Result};
-use jira_rs_cli_tui::{Entry, NavPage, NavRequest, Section, Target};
+use jira_rs_cli_tui::{BoardRequest, Entry, NavPage, NavRequest, Section, Target};
 
 const PAGE_SIZE: i64 = 50;
 
@@ -20,7 +20,7 @@ fn board(id: Option<i64>, name: Option<String>) -> Option<Entry> {
     let id = id?;
     Some(Entry(
         format!("{id} {}", name.unwrap_or_default()),
-        Target::Board(id, None),
+        Target::Board(BoardRequest::new(id)),
     ))
 }
 
