@@ -16,7 +16,7 @@ pub enum Format {
     Markdown,
 }
 
-#[derive(Args, Default)]
+#[derive(Args, Default, PartialEq)]
 #[group(skip)]
 pub struct Output {
     #[arg(skip)]

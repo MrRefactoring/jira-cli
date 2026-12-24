@@ -3304,3 +3304,40 @@ fn completion_management_preserves_profiles_and_foreign_scripts() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "user script");
     }
 }
+
+#[cfg(feature = "tui")]
+#[test]
+fn tui_shares_search_filters_and_rejects_noninteractive_requests() {
+    let query = |args: &[&str]| {
+        let r = cli()
+            .env("JIRA_PROJECT", "DEFAULT")
+            .args(args)
+            .arg("--print-jql")
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        String::from_utf8(r.stdout).unwrap()
+    };
+    assert_eq!(query(&["tui"]).trim(), "assignee = currentUser()");
+    assert_eq!(
+        query(&["issue", "list", "--tui"]),
+        query(&["issue", "list"])
+    );
+    assert_eq!(
+        query(&["tui", "--project", "OPS", "--unresolved"]),
+        query(&["issue", "list", "--project", "OPS", "--unresolved"])
+    );
+    for args in [vec!["tui"], vec!["issue", "list", "--tui"]] {
+        let v = exec(cli().args(args), 2);
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("interactive terminal")
+        );
+    }
+}

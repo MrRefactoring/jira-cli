@@ -6,9 +6,17 @@ This project is in development. No packages have been released. The current `jir
 
 [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [License](LICENSE)
 
+## Interactive issue browser
+
+Run `jira tui` to see your assigned issues or `jira issue list --tui` to use your list defaults. Both commands accept the same search filters. For example, `jira tui --project OPS --unresolved` opens unresolved issues in OPS. Append `--print-jql` to inspect the query without opening the browser.
+
+Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL, Ctrl+U to clear it and Enter to search Jira. Esc cancels an edit. Syntax diagnostics run locally. Use `r` to refresh. The browser holds the requested window in memory, so prefer a bounded `--limit` for large projects.
+
+The browser refreshes every 30 seconds outside edit mode. Set `refresh_seconds` under `[tui]` in the user config to change the interval or use `0` to disable automatic refresh. Build with `cargo build -p jira-rs-cli --release --locked --bins --no-default-features` to omit the browser and parser.
+
 ## Build and explore
 
-Use Rust 1.91 or later. Read the [manual page](docs/man/jira.1) with `man ./docs/man/jira.1`. These examples do not contact Jira.
+Use Rust 1.91 or later. This local development branch requires a sibling `../jira.rs` checkout with the `jql-parser` feature (commit `549025d`). Read the [manual page](docs/man/jira.1) with `man ./docs/man/jira.1`. These examples do not contact Jira.
 
 ```sh
 cargo build --release --locked --bins
@@ -151,7 +159,7 @@ These results compare the list commands in [ankitpokhrel v1.7.0](https://github.
 | Data Center offset | Yes | Yes | Yes |
 | Independent page size | — | — | Yes |
 | Incremental output across pages | — | — | NDJSON |
-| Interactive TUI | Yes | Yes | Planned |
+| Interactive TUI | Yes | Yes | Read-only issue browser |
 | Default in pipes | Plain text | JSON | JSON |
 | JSON | Yes | Yes | Yes |
 | CSV | Yes | — | Yes |

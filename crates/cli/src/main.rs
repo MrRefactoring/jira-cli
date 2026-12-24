@@ -148,6 +148,9 @@ enum Cmd {
         about = "Check local settings, Jira connectivity and identity. Use --offline for local checks only"
     )]
     Doctor(doctor::Options),
+    #[cfg(feature = "tui")]
+    #[command(about = "Browse issues in the terminal")]
+    Tui(Box<issues::Search>),
     #[command(about="Search and view issues",visible_aliases=["i","issues"])]
     Issue {
         #[command(subcommand)]
@@ -363,6 +366,8 @@ async fn run(cli: &Cli) -> Result<()> {
         Cmd::Auth { action } => auth::run(cli, action).await?,
         Cmd::Doctor(options) => return doctor::run(cli, options).await,
         Cmd::Completion(options) => return completion::run(cli, options),
+        #[cfg(feature = "tui")]
+        Cmd::Tui(args) => return args.run(cli, None).await,
         Cmd::Issue { action } => return issues::run(cli, action).await,
     };
     emit(&v, cli.compact)

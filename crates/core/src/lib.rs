@@ -53,7 +53,14 @@ impl Failure {
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Tui {
+    pub refresh_seconds: Option<u32>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub tui: Option<Tui>,
     pub active_profile: String,
     pub profiles: BTreeMap<String, Profile>,
     pub aliases: BTreeMap<String, String>,

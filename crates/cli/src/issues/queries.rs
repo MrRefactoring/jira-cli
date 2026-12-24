@@ -1,9 +1,9 @@
-use super::{Cli, List, Profile, Result, prompts};
+use super::{Cli, Profile, Result, Search, prompts};
 use jira::futures_util::TryStreamExt;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-impl List {
+impl Search {
     pub(super) async fn source(
         &self,
         cli: &Cli,

@@ -1,11 +1,8 @@
 use crate::{Cli, Result, api, emit, fields, generated};
 use clap::{Args, Subcommand};
-use jira::futures_util::{StreamExt, TryStreamExt};
 use jira::jql::{field, func};
 use jira_rs_cli_core::{Profile, guard};
 use serde_json::{Value, json};
-use std::io::Write;
-use std::num::NonZeroU32;
 
 mod assets;
 mod bulk;
@@ -19,6 +16,7 @@ mod prompts;
 pub(crate) use prompts::choose;
 mod queries;
 pub(crate) mod schema;
+mod search;
 mod templates;
 mod text;
 mod transition_plan;
@@ -202,6 +200,21 @@ pub struct List {
         help = "Open this search in the browser"
     )]
     open: bool,
+    #[cfg(feature = "tui")]
+    #[arg(long, conflicts_with = "open", help = "Browse results in the terminal")]
+    tui: bool,
+    #[command(flatten)]
+    search: Search,
+    #[arg(long)]
+    flat: bool,
+    #[command(flatten)]
+    output: crate::output::Output,
+    #[arg(long)]
+    no_headers: bool,
+}
+
+#[derive(Args)]
+pub struct Search {
     text: Option<String>,
     #[arg(long, help = "Use a local JQL query from [issue.queries]", conflicts_with_all = ["jql", "filter"])]
     query: Option<String>,
@@ -233,15 +246,9 @@ pub struct List {
     selection: fields::Selection,
     #[command(flatten)]
     window: crate::pagination::Window,
-    #[arg(long)]
-    flat: bool,
-    #[command(flatten)]
-    output: crate::output::Output,
-    #[arg(long)]
-    no_headers: bool,
 }
 
-impl List {
+impl Search {
     fn query(&self, default: Option<&String>, jql: Option<&String>) -> Result<String> {
         let mut clauses = Vec::new();
         let project = self
@@ -363,7 +370,7 @@ impl Action {
         match self {
             Self::Start(args) => args.local(cli, true),
             Self::Checkout(args) => args.local(cli, false),
-            Self::List(args) => args.print_jql,
+            Self::List(args) => args.search.print_jql,
             _ => false,
         }
     }
@@ -377,8 +384,17 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             .run(cli, matches!(action, Action::Start(_)), None)
             .await;
     }
-    let (p, offline) =
-        crate::request_profile(cli, matches!(action,Action::List(args) if args.print_jql))?;
+    if let Action::List(args) = action {
+        #[cfg(feature = "tui")]
+        if args.tui {
+            if args.output != crate::output::Output::default() || args.flat || args.no_headers {
+                return Err("Use --tui without output formatting flags".into());
+            }
+            return args.search.run(cli, None).await;
+        }
+        return args.search.run(cli, Some(args)).await;
+    }
+    let (p, offline) = crate::request_profile(cli, false)?;
     let dc = p.deployment == "dc";
     let client = || {
         if cli.dry_run {
@@ -568,76 +584,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<()> {
             };
             api::send(&c, &req, cli.dry_run, false, cli.compact).await
         }
-        Action::List(args) => {
-            let source = args.source(cli, &p, offline).await?;
-            let jql = args.query(p.default_project.as_ref(), source.as_ref())?;
-            if args.open {
-                return web::search(cli, &p, &jql);
-            }
-            if args.print_jql {
-                writeln!(std::io::stdout(), "{jql}")?;
-                return Ok(());
-            }
-            let selected = args.selection.select(cli, true, &p).await?;
-            let (offset, limit) = args.window.bounds(100)?;
-            let size = i64::from(
-                args.window
-                    .page_size
-                    .map_or(limit.min(100) as u32, NonZeroU32::get),
-            );
-            let c = client()?;
-            let cloud = jira::cloud::CloudClient::new(c.clone());
-            let server = jira::server::ServerClient::new(c);
-            let mut stream = if dc {
-                let r = server
-                    .issue_search()
-                    .search_issues()
-                    .jql(jql)
-                    .fields(selected.wire.clone())
-                    .max_results(size)
-                    .start_at(offset.try_into()?);
-                if cli.dry_run {
-                    return emit(&api::preview(&r.config()?), cli.compact);
-                }
-                r.stream().map_ok(serde_json::to_value).boxed()
-            } else {
-                let r = cloud
-                    .issue_search()
-                    .search_issues()
-                    .jql(jql)
-                    .fields(selected.wire.clone())
-                    .max_results(size);
-                if cli.dry_run {
-                    return emit(&api::preview(&r.config()?), cli.compact);
-                }
-                r.stream().map_ok(serde_json::to_value).boxed()
-            };
-            let mut skipped = if dc { 0 } else { offset };
-            let mut count = 0;
-            let mut rows = crate::output::Pipeline::new(
-                cli,
-                &args.output,
-                &selected.columns,
-                args.no_headers,
-            )?;
-            while count < limit {
-                let Some(row) = stream.try_next().await? else {
-                    break;
-                };
-                if skipped > 0 {
-                    skipped -= 1;
-                    continue;
-                }
-                let row = row?;
-                rows.push(if args.output.filtered() {
-                    row
-                } else {
-                    normalize(row, args.flat, cli)
-                })?;
-                count += 1;
-            }
-            rows.finish(cli.compact, &p)
-        }
+        Action::List(_) => unreachable!(),
         Action::View {
             open,
             target,

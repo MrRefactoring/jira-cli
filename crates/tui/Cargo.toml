@@ -1,0 +1,15 @@
+[package]
+name = "jira-rs-cli-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jira = { workspace = true, features = ["jql-parser"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
+serde_json.workspace = true

@@ -10,7 +10,12 @@ description = "Jira CLI for Jira Cloud and Data Center"
 [lints]
 workspace = true
 
+[features]
+default = ["tui"]
+tui = ["dep:jira-rs-cli-tui"]
+
 [dependencies]
+jira-rs-cli-tui = { path = "../tui", version = "0.1.0", optional = true }
 atlassian-text = { path = "../atlassian-text", version = "0.1.0" }
 shlex = "2"
 tempfile = "3"

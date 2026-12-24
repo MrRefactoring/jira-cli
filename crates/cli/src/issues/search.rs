@@ -1,0 +1,153 @@
+use super::{Cli, List, Profile, Result, Search, api, fields, normalize, web};
+use jira::futures_util::{StreamExt, TryStreamExt};
+use serde_json::Value;
+use std::io::Write;
+use std::num::NonZeroU32;
+
+impl Search {
+    pub(crate) async fn run(&self, cli: &Cli, list: Option<&List>) -> Result<()> {
+        if cli.offline && !cli.dry_run && !self.print_jql {
+            return Err("Use --dry-run or --print-jql in offline mode".into());
+        }
+        if list.is_none() && !cli.dry_run && !self.print_jql && !cli.interactive() {
+            return Err(
+                "TUI requires an interactive terminal. Use jira issue list for scripts".into(),
+            );
+        }
+        let (p, offline) = crate::request_profile(cli, self.print_jql)?;
+        #[cfg(feature = "tui")]
+        let home = matches!(cli.cmd, crate::Cmd::Tui(_))
+            && self.query.is_none()
+            && self.filter.is_none()
+            && self.jql.is_none()
+            && self.text.is_none()
+            && self.project.is_none()
+            && self.assignee.is_none()
+            && self.status.is_none()
+            && self.kind.is_none()
+            && self.priority.is_none()
+            && self.label.is_none()
+            && !self.unresolved;
+        #[cfg(not(feature = "tui"))]
+        let home = false;
+        let jql = if home {
+            self.query(None, None)?
+        } else {
+            let source = self.source(cli, &p, offline).await?;
+            self.query(p.default_project.as_ref(), source.as_ref())?
+        };
+        if list.is_some_and(|args| args.open) {
+            return web::search(cli, &p, &jql);
+        }
+        if self.print_jql {
+            writeln!(std::io::stdout(), "{jql}")?;
+            return Ok(());
+        }
+        let selected = self.selection.select(cli, true, &p).await?;
+        if cli.dry_run {
+            return self.fetch(cli, &p, &selected, jql, |_| Ok(())).await;
+        }
+        if let Some(args) = list {
+            let mut rows = crate::output::Pipeline::new(
+                cli,
+                &args.output,
+                &selected.columns,
+                args.no_headers,
+            )?;
+            self.fetch(cli, &p, &selected, jql, |row| {
+                rows.push(if args.output.filtered() {
+                    row
+                } else {
+                    normalize(row, args.flat, cli)
+                })
+            })
+            .await?;
+            return rows.finish(cli.compact, &p);
+        }
+        #[cfg(feature = "tui")]
+        let refresh = if cli.no_config {
+            None
+        } else {
+            crate::Config::load()?
+                .tui
+                .and_then(|tui| tui.refresh_seconds)
+        };
+        #[cfg(feature = "tui")]
+        return jira_rs_cli_tui::browse(jql, refresh.unwrap_or(30), async |query| {
+            let mut rows = Vec::new();
+            self.fetch(cli, &p, &selected, query, |row| {
+                rows.push(normalize(row, true, cli));
+                Ok(())
+            })
+            .await?;
+            Ok(rows)
+        })
+        .await;
+        #[cfg(not(feature = "tui"))]
+        unreachable!()
+    }
+
+    async fn fetch(
+        &self,
+        cli: &Cli,
+        p: &Profile,
+        selected: &fields::Selected,
+        jql: String,
+        mut emit_row: impl FnMut(Value) -> Result<()>,
+    ) -> Result<()> {
+        use crate::emit;
+        let (offset, limit) = self.window.bounds(100)?;
+        let size = i64::from(
+            self.window
+                .page_size
+                .map_or(limit.min(100) as u32, NonZeroU32::get),
+        );
+        let dc = p.deployment == "dc";
+        let c = if cli.dry_run {
+            api::offline_client()?
+        } else {
+            p.client(&p.deployment)?
+        };
+        let cloud = jira::cloud::CloudClient::new(c.clone());
+        let server = jira::server::ServerClient::new(c);
+        let mut stream = if dc {
+            let r = server
+                .issue_search()
+                .search_issues()
+                .jql(jql)
+                .fields(selected.wire.clone())
+                .max_results(size)
+                .start_at(offset.try_into()?);
+            if cli.dry_run {
+                return emit(&api::preview(&r.config()?), cli.compact);
+            }
+            r.stream().map_ok(serde_json::to_value).boxed()
+        } else {
+            let r = cloud
+                .issue_search()
+                .search_issues()
+                .jql(jql)
+                .fields(selected.wire.clone())
+                .max_results(size);
+            if cli.dry_run {
+                return emit(&api::preview(&r.config()?), cli.compact);
+            }
+            r.stream().map_ok(serde_json::to_value).boxed()
+        };
+        let mut skipped = if dc { 0 } else { offset };
+        let mut count = 0;
+
+        while count < limit {
+            let Some(row) = stream.try_next().await? else {
+                break;
+            };
+            if skipped > 0 {
+                skipped -= 1;
+                continue;
+            }
+            emit_row(row?)?;
+            count += 1;
+        }
+        Ok(())
+    }
+}
