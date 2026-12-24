@@ -36,7 +36,7 @@ fn command(action: &str) -> Result<Value> {
     Ok(json!({"command":format!("issue {action}"),"fields":fields}))
 }
 
-async fn create(p: &Profile, project: &str, kind: &str) -> Result<(String, Value)> {
+pub(super) async fn create(p: &Profile, project: &str, kind: &str) -> Result<(String, Value)> {
     if !valid_identifier(project) || kind.trim().is_empty() {
         return Err("Expected a project key or ID and an issue type".into());
     }

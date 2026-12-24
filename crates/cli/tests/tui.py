@@ -48,6 +48,9 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path in ("/rest/api/3/issue", "/rest/api/2/issue"):
+            writes.append((url.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            return self.reply({} if server.unknown_create else {"key": "DEV-505", "id": "505"}, 201)
         if url.path.endswith("/issue/DEV-1/comment"):
             writes.append((url.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             return self.reply({"id": "123"}, 201)
@@ -88,6 +91,27 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.endswith("/board/7/project"):
+            requests.append((url.path, None))
+            return self.reply({"values": [{"key": k} for k in server.projects], "total": len(server.projects), "isLast": True})
+        if "/issue/createmeta/DEV/issuetypes" in url.path:
+            requests.append((url.path, url.query))
+            cloud = server.deployment == "cloud"
+            if url.path.endswith("/issuetypes"):
+                return self.reply({"issueTypes" if cloud else "values": [{"name": "Task", "id": "42"}], "total": 1})
+            assert url.path.endswith("/issuetypes/42")
+            offset = int(parse_qs(url.query).get("startAt", ["0"])[0])
+            fields = [
+                {"fieldId": "summary", "name": "Summary", "required": True},
+                {"fieldId": "description", "name": "Description"},
+                {"fieldId": "customfield_10", "name": "Points", "required": True, "schema": {"type": "number"}},
+                {"fieldId": "customfield_11", "name": "Region", "required": True,
+                 "allowedValues": [{"id": "7", "value": "East"}, {"id": "8", "value": "West"}]},
+                {"fieldId": "customfield_12", "name": "Iteration", "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}},
+                {"fieldId": "labels", "name": "Labels", "schema": {"type": "array"}},
+                {"fieldId": "priority", "name": "Priority", "required": True, "hasDefaultValue": True},
+            ]
+            return self.reply({"fields" if cloud else "values": fields[offset:offset+4], "startAt": offset, "total": len(fields)})
         if url.path.endswith("/jql/autocompletedata"):
             completions.append((url.path, url.query))
             fields = [{"value": field, "displayName": field, "operators": ["=", "in"], "types": []}
@@ -216,6 +240,8 @@ class Jira(BaseHTTPRequestHandler):
             issues = [{"id": str(i), "key": f"DEV-{i}", "self": "https://example.invalid",
                        "fields": {"summary": summary, "status": {"id": str(i), "name": "Status"}}}
                       for i, summary in enumerate(["Alpha", "Beta", "Gamma", "Delta"], 1)]
+            if server.empty_backlog and url.path.endswith("/backlog"):
+                return self.reply({"issues": [], "isLast": True, "startAt": 0, "maxResults": 100, "total": 0})
             issues.sort(key=lambda i: server.order.index(i["key"]))
             return self.reply({"issues": issues, "isLast": True, "startAt": 0,
                                "maxResults": 100, "total": 4})
@@ -318,6 +344,11 @@ def exercise(binary, command, deployment, path):
             try:
                 first = until(master, b"\x1b[?25l")
                 assert b"Second" in first, first
+                os.write(master, b"c")
+                form = until(master, b"\x1b[?25l")
+                assert b"Setup" in form and b"OPS" in form, form
+                os.write(master, b"\x1b")
+                until(master, b"\x1b[?25l")
                 os.write(master, b"\x1b[<2;30;5M")
                 output = until(master, b"\x1b[?25l")
                 output = re.sub(rb"\x1b\[\d+;\d+H", b" ", output)
@@ -464,6 +495,9 @@ def restoration(binary):
 
 def navigation(binary, deployment, width):
     server.deployment = deployment
+    server.empty_backlog = False
+    server.projects = ["DEV"]
+    server.unknown_create = False
     server.more_sprints = False
     server.membership = None
     server.partial = False
@@ -475,7 +509,9 @@ def navigation(binary, deployment, width):
     env = dict(HOME=home, JIRA_CONFIG_DIR=home, JIRA_NO_COMPLETION="1",
                JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment,
                TERM="xterm-256color")
-    Path(home, "config.toml").write_text('[issue.queries]\nteam = \'project = "TEAM"\'\n')
+    Path(home, "config.toml").write_text('[issue.queries]\nteam = \'project = "TEAM"\'\n'
+                                        '[issue.templates.work]\ntype = "Task"\nsummary = "Fix {{name}}"\n'
+                                        'description = "Hello {{name}}"\nlabels = ["triage"]\n')
     requests.clear()
     master, slave = pty.openpty()
     try:
@@ -924,6 +960,49 @@ def navigation(binary, deployment, width):
                     return re.sub(rb"\x1b\[\d+;\d+H", b" ", output)
 
                 writes.clear()
+                create_path = "/rest/api/" + ("3" if deployment == "cloud" else "2") + "/issue"
+                server.empty_backlog = True
+                check_board(b"r", [25], "/backlog")
+                server.projects = ["DEV", "OTHER"]
+                output = command(b"c\r")
+                assert b"Project" in output and not requests and not writes, output
+                command(b"\x1b")
+                server.projects = ["DEV"]
+                output = command(b"c")
+                assert b"DEV" in output and b"Setup" in output, output
+                output = command(b"\r")
+                assert b"Points" in output and b"Priority" not in output and requests[-1][1] == "startAt=4", output
+                output = command(b"Demo\x13")
+                assert b"Points" in output and not writes
+                command(b"5\tWest")
+                os.write(master, b"\x1bOQ")
+                output = until(master, b"\x1b[?25l")
+                assert b"Priority" in output, output
+                output = command(b"\x13")
+                assert b"DEV-505" in output, output
+                assert writes == [(create_path, {"fields": {"project": {"key": "DEV"}, "issuetype": {"id": "42"},
+                                  "summary": "Demo", "customfield_10": 5, "customfield_11": {"id": "8"}}})], writes
+                writes.clear()
+                server.empty_backlog = False
+                check_board(b"1", [25], "/sprint/25/issue")
+                output = command(b"c\t\twork\tname=Login\x13")
+                assert b"Login" in output and b"Iteration" in output, output
+                command(b"\t3\t7\x13")
+                assert len(writes) == 1 and writes[0][0] == create_path, writes
+                fields = writes.pop()[1]["fields"]
+                assert fields["summary"] == "Fix Login" and fields["labels"] == ["triage"], fields
+                assert fields["customfield_12"] == 25 and fields["customfield_11"] == {"id": "7"}, fields
+                desc = fields["description"]
+                assert (desc["content"][0]["content"][0]["text"] if deployment == "cloud" else desc.strip()) == "Hello Login"
+                server.unknown_create = True
+                output = command(b"c\rTest\t2\tEast\x13")
+                assert b"unknown" in output, output
+                command(b"\x13")
+                assert len(writes) == 1 and not requests
+                server.unknown_create = False
+                writes.clear()
+                command(b"\x1b")
+                check_board(b"3", [25], "/backlog")
                 output = command(b"\x10sprint\r")
                 assert b"#25" in output and b"#31" in output and b"#32" in output, output
                 assert [v for _, v in requests] == [None, "active", "future", "future"], requests
@@ -1078,6 +1157,8 @@ def navigation(binary, deployment, width):
                               stdout=slave, stderr=slave) as child:
             try:
                 until(master, b"\x1b[?25l")
+                output = press(b"c")
+                assert b"Setup" not in output and not requests and not writes
                 output = press(b"a")
                 assert b"Move" not in output and b"sprint" not in output, output
                 press(b"\x1b")

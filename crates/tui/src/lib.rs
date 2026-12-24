@@ -1,7 +1,9 @@
 mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
+mod create;
 mod drag;
+pub use create::{CreateField, CreatePage, CreateReply, CreateRequest};
 mod rank;
 pub use rank::RankChange;
 mod issue_actions;
@@ -63,6 +65,9 @@ struct Browser {
     empty_column: usize,
     panels: Vec<drag::Panel>,
     drag: Option<drag::Drag>,
+    project: Option<String>,
+    create: Option<create::Dialog>,
+    created: Option<String>,
     rank: Option<rank::Dialog>,
     transfer: Option<sprint_transfer::Dialog>,
     tabs: [Rect; 4],
@@ -107,6 +112,9 @@ impl Browser {
             empty_column: 0,
             panels: vec![],
             drag: None,
+            project: None,
+            create: None,
+            created: None,
             rank: None,
             transfer: None,
             tabs: [Rect::default(); 4],
@@ -201,6 +209,7 @@ impl Browser {
             self.filter.clear();
             self.detail = false;
         }
+        self.project = view.project;
         self.board = view.board;
         self.empty_column = 0;
         self.search_failed = false;
@@ -290,6 +299,12 @@ impl Browser {
             Some(Validation::Warning(text)) => format!(" Jira warning: {}", clean(text)).yellow(),
             Some(Validation::Invalid(text)) => format!(" Invalid JQL: {}", clean(text)).red(),
             Some(Validation::Failed) => " Could not validate JQL with Jira".red(),
+            None if self.created.is_some() => format!(
+                " Created {}{}",
+                self.created.as_deref().unwrap_or_default(),
+                self.feedback.unwrap_or_default()
+            )
+            .green(),
             None if self.feedback.is_some() => self.feedback.unwrap_or_default().yellow(),
             None if self.search_failed => " Search failed. Previous results retained.".red(),
             None if self.offer_reset && self.mode == Mode::Browse => {
@@ -409,6 +424,16 @@ impl Browser {
             Mode::Browse if self.drag.as_ref().is_some_and(|d| d.moved) => {
                 " Drop on another issue to review rank   Esc Cancel"
             }
+            Mode::Browse
+                if !self.read_only
+                    && self.visible.is_empty()
+                    && !self
+                        .board
+                        .as_ref()
+                        .is_some_and(|b| b.tab == BoardTab::Sprints) =>
+            {
+                " c Create issue   Tab Menu   / Find   r Refresh   q Quit"
+            }
             Mode::Browse if self.help && self.rank_view() && !self.read_only => {
                 " Shift+↑↓ Rank   a Actions   Ctrl+P Commands   Esc Back   r Refresh   q Quit"
             }
@@ -432,7 +457,7 @@ impl Browser {
                 " Tab Menu  Esc Sprints  Enter Details  / Find  r Refresh  q Quit"
             }
             Mode::Browse if self.kanban() && !self.read_only => {
-                " a Actions  Ctrl+P Commands  m Move  Shift+←→ Adjacent  Enter Details  Tab Menu  r Refresh  q Quit"
+                " c Create  a Actions  Ctrl+P Commands  m Move  Shift+←→ Adjacent  Enter Details  Tab Menu  r Refresh  q Quit"
             }
             Mode::Browse if self.board.as_ref().is_some_and(|b| b.sprints.len() > 1) => {
                 " Tab Menu  s/S Sprint  ←→ Columns  ↑↓ Cards  Enter Details  r Refresh  q Quit"
@@ -457,6 +482,9 @@ impl Browser {
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
+        if let Some(dialog) = &mut self.create {
+            dialog.draw(frame);
+        }
         if let Some(dialog) = &mut self.transfer {
             dialog.draw(frame);
         }
@@ -542,6 +570,14 @@ impl Browser {
             return Action::Quit;
         }
         self.feedback = None;
+        self.created = None;
+        if let Some(dialog) = &mut self.create {
+            if key.code == Esc {
+                self.create = None;
+                return Action::Stay;
+            }
+            return dialog.key(key);
+        }
         if let Some(dialog) = &mut self.transfer {
             if key.code == Esc {
                 self.transfer = None;
@@ -590,6 +626,15 @@ impl Browser {
         }
         if self.sidebar.focused {
             return self.sidebar.key(key.code);
+        }
+        if key.code == Char('c')
+            && !ctrl
+            && !self
+                .board
+                .as_ref()
+                .is_some_and(|b| b.tab == BoardTab::Sprints)
+        {
+            return self.begin_create();
         }
         if (!ctrl && key.code == Char('a')) || (ctrl && key.code == Char('p')) {
             self.actions_for_row(ctrl);
@@ -690,6 +735,7 @@ enum Action {
     ExpandGroup(usize, BoardRequest),
     Transitions(String, Option<usize>),
     Issue(Box<IssueRequest>),
+    Create(Box<CreateRequest>),
     Rank(RankChange),
     MoveCard(Box<CardMove>),
     PreviewSprint(i64, i64),
@@ -726,12 +772,14 @@ async fn until_input<T>(
 }
 
 pub struct View {
+    pub project: Option<String>,
     pub query: String,
     pub rows: Vec<Value>,
     pub board: Option<Board>,
 }
 
-pub struct Start<W, P, T, M, I, R> {
+pub struct Start<W, P, T, M, I, R, C> {
+    pub create: C,
     pub rank: R,
     pub issue: I,
     pub transitions: T,
@@ -752,6 +800,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         impl AsyncFn(CardMove) -> std::result::Result<(), &'static str>,
         impl AsyncFn(IssueRequest) -> std::result::Result<IssueReply, &'static str>,
         impl AsyncFn(RankChange) -> std::result::Result<(), &'static str>,
+        impl AsyncFn(CreateRequest) -> CreateReply,
     >,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
@@ -761,6 +810,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
     let mut browser = Browser::new(start.view.query, start.view.rows);
+    browser.project = start.view.project;
     browser.board = start.view.board;
     browser.read_only = start.read_only;
     browser.dc = start.dc;
@@ -826,6 +876,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             continue;
         }
         let action = if !interval.is_zero()
+            && browser.create.is_none()
             && browser.transfer.is_none()
             && browser.rank.is_none()
             && browser.issue_menu.is_none()
@@ -843,6 +894,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
+                Event::Mouse(_) if browser.create.is_some() => continue,
                 Event::Mouse(mouse) if browser.transfer.is_some() => {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         browser
@@ -960,6 +1012,21 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 }
                 Err(message) => browser.issue_menu.as_mut().unwrap().fail(message, false),
             },
+            Action::Create(request) => match (start.create)(*request).await {
+                CreateReply::Page(page) => browser.create = Some(create::Dialog::new(page)),
+                CreateReply::Created(key) => {
+                    browser.create = None;
+                    browser.created = Some(key);
+                    saved = true;
+                }
+                CreateReply::Error(message, blocked) => {
+                    if let Some(form) = &mut browser.create {
+                        form.fail(message, blocked);
+                    } else {
+                        browser.feedback = Some(" Cannot open create form.");
+                    }
+                }
+            },
             Action::Rank(change) => {
                 let request = browser.board.as_ref().unwrap().request;
                 let result = match open(Target::Board(request), false).await {
@@ -1070,6 +1137,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                         browser.search_failed = false;
                         if query != browser.query {
                             browser.offer_reset = false;
+                            browser.project = None;
                         }
                         browser.board = None;
                         browser.refresh(query, rows);

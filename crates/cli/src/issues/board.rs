@@ -168,6 +168,7 @@ pub(super) async fn load(
         return Ok((
             filters,
             View {
+                project: None,
                 query,
                 rows,
                 board: Some(board),
@@ -274,6 +275,7 @@ pub(super) async fn load(
     Ok((
         filters,
         View {
+            project: None,
             query,
             rows,
             board: Some(board),

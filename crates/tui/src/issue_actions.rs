@@ -326,34 +326,12 @@ impl Menu {
         } else {
             &mut form.text
         };
-        let at = self.cursor;
-        let previous = || text[..at].char_indices().next_back().map_or(0, |(i, _)| i);
-        match key.code {
-            Char('u') if ctrl => {
-                text.clear();
-                self.cursor = 0;
-            }
-            Char(c) if !ctrl && !c.is_control() => {
-                text.insert(at, c);
-                self.cursor += c.len_utf8();
-            }
-            Enter if self.description || self.request.action == Comment => {
-                text.insert(at, '\n');
-                self.cursor += 1;
-            }
-            Left => self.cursor = previous(),
-            Right => self.cursor += text[at..].chars().next().map_or(0, char::len_utf8),
-            Home => self.cursor = 0,
-            End => self.cursor = text.len(),
-            Backspace if at > 0 => {
-                self.cursor = previous();
-                text.remove(self.cursor);
-            }
-            Delete if at < text.len() => {
-                text.remove(at);
-            }
-            _ => {}
-        }
+        edit_value(
+            text,
+            &mut self.cursor,
+            key,
+            self.description || self.request.action == Comment,
+        );
         if self.request.action == Assign && matches!(key.code, Char(_) | Delete | Backspace) {
             form.unassign = false;
             let query = text.trim();
@@ -529,5 +507,38 @@ impl Menu {
             self.error.unwrap_or("↑↓ Select   Enter Apply   Esc Back")
         };
         frame.render_widget(Paragraph::new(hint).yellow(), footer);
+    }
+}
+
+pub(super) fn edit_value(text: &mut String, cursor: &mut usize, key: KeyEvent, multiline: bool) {
+    use KeyCode::*;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let at = *cursor;
+    let previous = || text[..at].char_indices().next_back().map_or(0, |(i, _)| i);
+    match key.code {
+        Char('u') if ctrl => {
+            text.clear();
+            *cursor = 0;
+        }
+        Char(c) if !ctrl && !c.is_control() => {
+            text.insert(at, c);
+            *cursor += c.len_utf8();
+        }
+        Enter if multiline => {
+            text.insert(at, '\n');
+            *cursor += 1;
+        }
+        Left => *cursor = previous(),
+        Right => *cursor += text[at..].chars().next().map_or(0, char::len_utf8),
+        Home => *cursor = 0,
+        End => *cursor = text.len(),
+        Backspace if at > 0 => {
+            *cursor = previous();
+            text.remove(*cursor);
+        }
+        Delete if at < text.len() => {
+            text.remove(at);
+        }
+        _ => {}
     }
 }

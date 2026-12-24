@@ -104,9 +104,11 @@ impl Search {
                 } else {
                     let (next, query) = super::navigation::resolve(cli, &p, target).await?;
                     let rows = search(query.clone()).await?;
+                    let project = next.project.clone();
                     (
                         next,
                         View {
+                            project,
                             query,
                             rows,
                             board: None,
@@ -122,6 +124,7 @@ impl Search {
                 open(Target::Board(BoardRequest::new(id)), false).await
             } else {
                 search(jql.clone()).await.map(|rows| View {
+                    project: filters.project.clone(),
                     query: jql,
                     rows,
                     board: None,
@@ -143,6 +146,7 @@ impl Search {
                     let rows = search(mine.clone()).await?;
                     (
                         View {
+                            project: None,
                             query: mine,
                             rows,
                             board: None,
@@ -160,6 +164,7 @@ impl Search {
                     refresh_seconds: refresh.unwrap_or(30),
                     read_only: p.read_only,
                     dc: p.deployment == "dc",
+                    create: async |request| super::create_form::run(cli, &p, request).await,
                     rank: async |change| super::board::rank(&p, change).await,
                     issue: async |request| super::issue_actions::run(cli, &p, request).await,
                     transitions: async |key| super::card_moves::load(&p, key).await,

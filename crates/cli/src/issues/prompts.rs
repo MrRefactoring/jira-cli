@@ -19,7 +19,7 @@ fn ask(label: &str) -> Result<String> {
     Ok(line.trim().to_owned())
 }
 
-fn display(value: &Value) -> &str {
+pub(super) fn display(value: &Value) -> &str {
     ["displayName", "name", "value", "key", "id"]
         .iter()
         .find_map(|k| value[k].as_str())
@@ -64,7 +64,7 @@ pub(crate) fn choose<'a>(
         .collect()
 }
 
-fn reference(v: &Value) -> Result<Value> {
+pub(super) fn reference(v: &Value) -> Result<Value> {
     if v.is_object() {
         for key in ["accountId", "id", "value", "name", "key"] {
             if !v[key].is_null() {

@@ -54,6 +54,18 @@ pub fn apply(
     dc: bool,
     payload: &mut Value,
 ) -> Result<()> {
+    fill(issue, name, variables, payload, |text| {
+        Format::Markdown.convert(text, dc)
+    })
+}
+
+pub(super) fn fill(
+    issue: &Issue,
+    name: &str,
+    variables: &[String],
+    payload: &mut Value,
+    description: impl Fn(&str) -> Result<Value>,
+) -> Result<()> {
     let template = match issue.templates.get(name) {
         Some(t) => t.clone(),
         None => builtin(name)?,
@@ -80,7 +92,7 @@ pub fn apply(
         {
             let text = expand(&source, &vars)?;
             payload["fields"][field] = match field {
-                "description" => Format::Markdown.convert(&text, dc)?,
+                "description" => description(&text)?,
                 "summary" => json!(text),
                 _ => json!({"name":text}),
             };

@@ -46,6 +46,18 @@ On the Sprints tab, **Active** and **Future** start expanded. **Closed** loads o
 
 Press Enter on a sprint to open its issues in List. Press Esc to return to the selected sprint. You can also switch to Board to see the same issues in columns.
 
+### Create an issue
+
+Press `c` in an issue list, on a board or in the backlog, including an empty view. Read-only profiles cannot create issues.
+
+1. Check the project and issue type. The form uses the project filter or profile default in a list. A board must return one project to prefill the key. If the project is blank, enter its key or ID. Enter a type name or ID, or leave it blank to use a template, configured default or the project's only type.
+2. Optionally enter a template name such as `bug`, `task`, `story` or a configured template. Use Tab to reach Variables and enter one `NAME=value` per line.
+3. Press Ctrl+S to load the Jira creation fields. This first step does not create an issue. Review the fields marked with `*` and any prefilled values. Press F2 to expand or collapse additional fields. Collapsing keeps your entries.
+4. Use Tab or Shift+Tab to change fields and Ctrl+U to clear a value. Enter inserts a new line in a Markdown field. Use the field hint for choice IDs, names or JSON input.
+5. Press Ctrl+S on the fields screen to create the issue. Esc discards the form. If the result is unknown, check Jira before retrying.
+
+In a single active or future sprint, the form can prefill its ID when the project matches and the issue type exposes a writable Sprint field. Check the ID before saving. Combined sprint views and Backlog leave it blank. Creation sends one request with the selected fields. The CLI displays the new key even if the current filter excludes the issue.
+
 ### Issue actions
 
 Select an issue on a board, in a list or in the backlog. Press `a` or right-click the issue to open its menu. Press Ctrl+P and type part of a command name to filter the same actions. Use ↑/↓ and Enter or click a command.
