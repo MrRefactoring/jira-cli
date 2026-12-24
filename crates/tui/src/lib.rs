@@ -2,6 +2,7 @@ mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod completion;
 mod navigation;
+mod sprint_actions;
 mod sprints;
 use completion::Hints;
 pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
@@ -20,6 +21,7 @@ use ratatui::{
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 use serde_json::Value;
+pub use sprint_actions::{SprintAction, SprintChange, SprintError};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -51,6 +53,11 @@ struct Browser {
     board: Option<Board>,
     empty_column: usize,
     tabs: [Rect; 4],
+    list_area: Rect,
+    read_only: bool,
+    dc: bool,
+    dialog: Option<sprint_actions::Dialog>,
+    feedback: Option<&'static str>,
     mode: Mode,
     rows: Vec<Value>,
     visible: Vec<usize>,
@@ -84,6 +91,11 @@ impl Browser {
             board: None,
             empty_column: 0,
             tabs: [Rect::default(); 4],
+            list_area: Rect::default(),
+            read_only: true,
+            dc: false,
+            dialog: None,
+            feedback: None,
             mode: Mode::Browse,
             rows,
             visible: vec![],
@@ -257,6 +269,7 @@ impl Browser {
             Some(Validation::Warning(text)) => format!(" Jira warning: {}", clean(text)).yellow(),
             Some(Validation::Invalid(text)) => format!(" Invalid JQL: {}", clean(text)).red(),
             Some(Validation::Failed) => " Could not validate JQL with Jira".red(),
+            None if self.feedback.is_some() => self.feedback.unwrap_or_default().yellow(),
             None if self.search_failed => " Search failed. Previous results retained.".red(),
             None if self.offer_reset && self.mode == Mode::Browse => {
                 " Filter unavailable. My issues shown. F2 Reset locally · Esc Keep".yellow()
@@ -292,6 +305,7 @@ impl Browser {
         } else {
             [content, Rect::default()]
         };
+        self.list_area = Block::bordered().inner(left);
         if !left.is_empty() {
             let groups = self.board.as_ref().filter(|b| b.tab == BoardTab::Sprints);
             let items = self.visible.iter().map(|&i| {
@@ -376,7 +390,7 @@ impl Browser {
                     .as_ref()
                     .is_some_and(|b| b.tab == BoardTab::Sprints) =>
             {
-                " Tab Menu  Enter Toggle / Open issues  ← Collapse  / Find  r Refresh  q Quit"
+                " a Actions  Ctrl+P Commands  Enter Toggle/open  ← Collapse  / Find  r Refresh  q Quit"
             }
             Mode::Browse
                 if self
@@ -409,6 +423,9 @@ impl Browser {
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
+        if let Some(dialog) = self.dialog.as_mut() {
+            dialog.draw(frame);
+        }
     }
 
     fn edit(&mut self, key: KeyEvent) -> Action {
@@ -478,6 +495,10 @@ impl Browser {
         if ctrl && key.code == Char('c') {
             return Action::Quit;
         }
+        self.feedback = None;
+        if self.dialog.is_some() {
+            return self.dialog_key(key);
+        }
         self.search_failed = false;
         self.notice = None;
         if self.mode == Mode::Query {
@@ -500,6 +521,10 @@ impl Browser {
         }
         if self.sidebar.focused {
             return self.sidebar.key(key.code);
+        }
+        if (!ctrl && key.code == Char('a')) || (ctrl && key.code == Char('p')) {
+            self.actions(ctrl);
+            return Action::Stay;
         }
         if !ctrl
             && let Char(c @ '1'..='4') = key.code
@@ -578,6 +603,7 @@ enum Action {
     Open(Target),
     ReloadBoard(BoardRequest),
     ExpandGroup(usize, BoardRequest),
+    SaveSprint(Box<SprintChange>),
     Search(String),
     Validate,
 }
@@ -615,13 +641,16 @@ pub struct View {
     pub board: Option<Board>,
 }
 
-pub struct Start {
+pub struct Start<W> {
+    pub save: W,
+    pub read_only: bool,
+    pub dc: bool,
     pub view: View,
     pub refresh_seconds: u32,
 }
 
 pub async fn browse<F: Future<Output = Result<Response>>>(
-    start: Start,
+    start: Start<impl AsyncFn(SprintChange) -> std::result::Result<(), SprintError>>,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
     mut reset: Option<impl FnOnce() -> Result<()>>,
@@ -631,6 +660,8 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
 ) -> Result<()> {
     let mut browser = Browser::new(start.view.query, start.view.rows);
     browser.board = start.view.board;
+    browser.read_only = start.read_only;
+    browser.dc = start.dc;
     browser.offer_reset = reset.is_some();
     let mut terminal = ratatui::try_init()?;
     let mut screen = Screen {
@@ -684,6 +715,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             pending = None;
         }
         let action = if !interval.is_zero()
+            && browser.dialog.is_none()
             && browser.mode == Mode::Browse
             && !event::poll(interval.saturating_sub(last.elapsed()))?
         {
@@ -691,6 +723,33 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         } else {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => browser.key(key),
+                Event::Mouse(mouse) if browser.dialog.is_some() => {
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        browser.menu_click(Position::new(mouse.column, mouse.row))
+                    } else {
+                        continue;
+                    }
+                }
+                Event::Mouse(mouse)
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Right)
+                        && browser.mode == Mode::Browse
+                        && !browser.sidebar.focused
+                        && browser
+                            .board
+                            .as_ref()
+                            .is_some_and(|b| b.tab == BoardTab::Sprints)
+                        && browser
+                            .list_area
+                            .contains(Position::new(mouse.column, mouse.row)) =>
+                {
+                    let row =
+                        browser.selection.offset() + usize::from(mouse.row - browser.list_area.y);
+                    if row < browser.visible.len() {
+                        browser.selection.select(Some(row));
+                        browser.actions(false);
+                    }
+                    Action::Stay
+                }
                 Event::Mouse(mouse)
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && !browser.sidebar.focused =>
@@ -711,6 +770,33 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         }
         match action {
             Action::Stay => {}
+            Action::SaveSprint(change) => {
+                let Some(board) = browser.board.as_ref() else {
+                    continue;
+                };
+                let mut request = board.request;
+                match change.action {
+                    SprintAction::Create => request.expanded[1] = true,
+                    SprintAction::Start => request.expanded[0] = true,
+                    _ => {}
+                }
+                match (start.save)(*change).await {
+                    Ok(()) => {
+                        browser.dialog = None;
+                        browser.feedback = Some(" Sprint saved.");
+                        match open(Target::Board(request), false).await {
+                            Ok(view) => browser.set_view(view),
+                            Err(_) => {
+                                browser.feedback = Some(
+                                    " Sprint saved. Refresh failed. Press r to retry the read.",
+                                )
+                            }
+                        }
+                        last = Instant::now();
+                    }
+                    Err(error) => browser.save_error(error),
+                }
+            }
             Action::Quit => return Ok(()),
             Action::Load(request) => {
                 browser.sidebar.loading = true;

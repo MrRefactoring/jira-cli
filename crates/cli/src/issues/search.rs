@@ -158,6 +158,9 @@ impl Search {
                 jira_rs_cli_tui::Start {
                     view,
                     refresh_seconds: refresh.unwrap_or(30),
+                    read_only: p.read_only,
+                    dc: p.deployment == "dc",
+                    save: async |change| super::sprint_actions::save(&p, change).await,
                 },
                 async |section| super::navigation::load(cli, &p, section).await,
                 open,

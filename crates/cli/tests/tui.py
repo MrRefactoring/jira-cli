@@ -27,6 +27,12 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path.startswith("/rest/agile/1.0/sprint"):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            writes.append((url.path, payload))
+            if url.path.endswith("/sprint"):
+                return self.reply({"id": 40, "state": "future", **payload}, 201)
+            return self.reply({"id": int(url.path.split("/")[-1]), **payload})
         assert url.path == "/rest/api/3/jql/parse"
         assert parse_qs(url.query) == {"validation": ["strict"]}
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -76,6 +82,13 @@ class Jira(BaseHTTPRequestHandler):
                                    {"name": "Doing", "statuses": [{"id": "2"}]},
                                    {"name": "Done", "statuses": []},
                                ]}})
+        if url.path.startswith("/rest/agile/1.0/sprint/"):
+            sid = int(url.path.split("/")[-1])
+            requests.append((url.path, None))
+            if sid == 31:
+                return self.reply({"id": sid, "name": server.future_name, "state": "future"})
+            assert sid == 25
+            return self.reply({"id": sid, "name": "Week 25", "state": "active"})
         if url.path == "/rest/agile/1.0/board/7/sprint":
             state, = parse_qs(url.query)["state"]
             requests.append((url.path, state))
@@ -511,6 +524,45 @@ def navigation(binary, deployment, width):
                 assert not requests
                 press(b"r")
                 groups(["active", "future"])
+                writes.clear()
+                server.future_name = "Planning"
+                endpoint = "/rest/agile/1.0/sprint"
+
+                def keys(data):
+                    for key in data:
+                        press(bytes([key]))
+
+                press(b"g")
+                press(b"j")
+                output = press(b"a")
+                assert b"Complete" in output and b"Start" not in output, output
+                press(b"\x1b")
+                keys(b"\x10complete\r")
+                press(b"\r")
+                press(b"n")
+                assert not writes
+                keys(b"\x10complete\ry")
+                assert writes == [(endpoint + "/25", {"state": "closed"})], writes
+                right = f"\x1b[<2;{32 if width > 104 else 4};8M".encode()
+                output = press(right)
+                assert b"Start" in output and b"Complete" not in output, output
+                output = press(f"\x1b[<0;{width // 2};11M".encode())
+                assert b"Name" in output, output
+                press(b"\x1b")
+                server.future_name = "Changed in Jira"
+                keys(b"\x10edit\r\x15Release\x13")
+                assert len(writes) == 1
+                keys(b"l\x13")
+                assert writes[-1] == (endpoint + "/31", {"name": "Release"}), writes
+                server.future_name = "Planning"
+                keys(b"\x10start\r2026-12-24T09:00:00Z\t2027-01-07T09:00:00Z\x13")
+                assert len(writes) == 2, writes
+                press(b"y")
+                assert writes[-1] == (endpoint + "/31", {"state": "active",
+                    "startDate": "2026-12-24T09:00:00Z", "endDate": "2027-01-07T09:00:00Z"}), writes
+                keys(b"\x10create\rNext\tMilestone\x13")
+                assert len(writes) == 4 and writes[-1] == (endpoint,
+                    {"name": "Next", "goal": "Milestone", "originBoardId": 7}), writes
                 check_board(b"1", [25], "/sprint/25/issue")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
@@ -522,7 +574,35 @@ def navigation(binary, deployment, width):
         os.close(master)
         os.close(slave)
 
+    writes.clear()
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (25, width))
+        with subprocess.Popen([binary, "tui", "--read-only"], env=env, cwd=home, stdin=slave,
+                              stdout=slave, stderr=slave) as child:
+            try:
+                until(master, b"\x1b[?25l")
+                press(b"4")
+                press(b"j")
+                output = press(b"a")
+                assert b"Open" in output and b"Refresh" in output, output
+                for action in (b"Create", b"Edit", b"Complete", b"Start"):
+                    assert action not in output, output
+                press(b"\x1b")
+                keys(b"\x10complete\r\x1b")
+                assert not writes
+                os.write(master, b"q")
+                until(master, b"\x1b[?1049l")
+                assert child.wait(timeout=5) == 0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
 
+
+writes = []
 requests = []
 completions = []
 slow_started = threading.Event()

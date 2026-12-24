@@ -46,6 +46,16 @@ On the Sprints tab, **Active** and **Future** start expanded. **Closed** loads o
 
 Press Enter on a sprint to open its issues in List. Press Esc to return to the selected sprint. You can also switch to Board to see the same issues in columns.
 
+### Sprint actions
+
+On the Sprints tab, press `a` or right-click a row to open its actions. Press Ctrl+P to search the same commands. Select an action with the arrow keys and Enter, or click it. With `--read-only`, only navigation and refresh are available. Jira checks your permissions when you submit changes.
+
+- **Create or edit** — use Tab to move between fields, Ctrl+U to clear a field, Ctrl+S to save and Esc to cancel. Use timestamps with a time zone, such as `2026-12-24T09:00:00Z`. [Cloud](https://developer.atlassian.com/cloud/jira/software/rest/api-group-sprint/) allows name and goal edits on closed sprints. [Data Center](https://developer.atlassian.com/server/jira/platform/rest/v11001/api-group-sprint/) does not allow closed sprint edits.
+- **Start or complete** — starting a future sprint requires start and end dates. Completing an active sprint submits only its state change. Confirm with `y` or cancel with `n` or Esc. The global `--yes` flag does not skip this prompt.
+- **Conflicts** — the CLI reads the sprint again before an update and sends only changed fields. If the same field changed in Jira, press `j` to keep Jira's version or `l` to keep your local value, then review and save again. If the result is unknown, refresh before retrying.
+
+### Board navigation
+
 The board view uses Jira's column order and status mappings. Cards with an unknown status appear under **Unmapped**. Use ←/→ or `h`/`l` to change columns, ↑/↓ or `k`/`j` to select a card, and Enter to view details. These keys only change the selection. Counts reflect the loaded issues after local filtering. The default window is 100 issues.
 
 If multiple sprints are active, the Scrum board opens with their combined issues. Press `s` to cycle through individual sprints and back to the combined view. Press `Shift+S` to cycle in reverse. Refresh keeps the selected sprint while it is active. If it ends, the board shows the remaining active sprints. With no active sprint, the browser opens the backlog and displays **No active sprint**.
