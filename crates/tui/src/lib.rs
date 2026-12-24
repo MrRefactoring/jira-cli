@@ -749,7 +749,10 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             navigation = None;
             continue 'screen;
         }
-        let request = browser.hints.request();
+        let request = match &browser.issue_menu {
+            Some(menu) => menu.lookup(),
+            None => browser.hints.request(),
+        };
         if let Some((key, delay)) = request {
             if pending.as_ref().is_none_or(|(k, _)| *k != key) {
                 let future = lookup(key.clone());
@@ -763,7 +766,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             }
             let (key, future) = pending.as_mut().unwrap();
             if let Some(result) = until_input(future).await? {
-                browser.hints.receive(key.clone(), result.ok());
+                if let Some(menu) = &mut browser.issue_menu {
+                    menu.receive(key, result.ok());
+                } else {
+                    browser.hints.receive(key.clone(), result.ok());
+                }
                 pending = None;
                 continue 'screen;
             }

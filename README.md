@@ -55,12 +55,14 @@ Select an issue on a board, in a list or in the backlog. Press `a` or right-clic
 | View issue | Show the loaded fields in the details view. |
 | Edit issue | Edit the summary and Markdown description. Use Tab to switch fields. |
 | Move / transition | Choose a destination column or, without board columns, a workflow transition. |
-| Assign issue | Enter a Cloud account ID, a Data Center username or `@me`. |
+| Assign issue | Search eligible users, enter an identifier, press F2 to assign to yourself or F3 to unassign. |
 | Add comment | Write a Markdown comment. Enter inserts a line break. |
 | Copy key / Copy link | Copy the issue key or its Jira URL to the system clipboard. |
 | Open in browser | Open the issue on the configured Jira site. |
 
 Use Ctrl+U to clear the current field, Ctrl+S to submit and Esc to cancel. The CLI checks for conflicting changes before editing or assigning an issue. If Jira has changed the same field, review the current value before retrying. If the result is unknown, check Jira before resubmitting. With `--read-only`, only viewing, copying and opening are available.
+
+In **Assign issue**, type at least two characters. After a 300 ms pause the CLI requests up to 20 users who can be assigned to this issue. Use ↑/↓ and Enter or Tab, or click a result. Check the identifier when names match. You can also enter a Cloud account ID, a Data Center username or `@me` directly, even if lookup fails. Ctrl+S submits the value in the input field. Only F3 selects unassignment. Clearing the input does not remove the assignee.
 
 Clipboard commands use `pbcopy` on macOS, `clip.exe` on Windows, `wl-copy` on Wayland or `xclip` on X11.
 

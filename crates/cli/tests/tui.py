@@ -85,6 +85,29 @@ class Jira(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     return
             return self.reply({"results": [{"value": v, "displayName": v} for v in ("In Progress", "In Review")]})
+        if url.path.endswith("/user/assignable/search"):
+            cloud = server.deployment == "cloud"
+            assert url.path == f"/rest/api/{3 if cloud else 2}/user/assignable/search"
+            params = parse_qs(url.query)
+            requests.append((url.path, params))
+            term = "query" if cloud else "username"
+            user = "accountId" if cloud else "name"
+            query, = params[term]
+            assert params == {"issueKey": ["DEV-1"], "maxResults": ["20"], term: [query]}
+            if query == "zz":
+                return self.reply({}, 403)
+            if query == "sl":
+                slow_started.set()
+                release_slow.wait(timeout=5)
+                try:
+                    return self.reply([{user: "stale", "displayName": "Outdated"}])
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            return self.reply([{user: "disabled", "active": False}, {user: "first", "displayName": "Alex"},
+                               {user: "first", "displayName": "Alex"}, {user: "second", "displayName": "Alex"}])
+        if url.path.endswith("/myself"):
+            requests.append((url.path, None))
+            return self.reply({"accountId" if server.deployment == "cloud" else "name": "my-id"})
         if url.path.endswith("/filter/favourite"):
             requests.append((url.path, None))
             return self.reply([{"name": "Release", "id": "51"}])
@@ -104,7 +127,7 @@ class Jira(BaseHTTPRequestHandler):
         if url.path.endswith("/issue/DEV-1"):
             requests.append((url.path, None))
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source},
-                               "summary": server.summary, "assignee": None, "description": None}})
+                               "summary": server.summary, "assignee": server.assignee, "description": None}})
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
             return self.reply({"filter": {"id": "53"}, "name": "Delivery", "type": server.kind,
@@ -483,6 +506,7 @@ def navigation(binary, deployment, width):
     assert saved.strip() == b"filter = 53", saved
     server.kind = "kanban"
     server.summary = "Alpha"
+    server.assignee = None
     server.single = False
     server.source = "1"
     endpoint = "/rest/api/" + ("3" if deployment == "cloud" else "2") + "/issue/DEV-1/transitions"
@@ -562,6 +586,58 @@ def navigation(binary, deployment, width):
                     output = move_key(b"\x13")
                     user = "accountId" if deployment == "cloud" else "name"
                     assert writes == [(issue_path + "/assignee", {user: "u"})], (writes, output)
+                    writes.clear()
+                    palette(b"assign")
+                    move_key(b"a")
+                    assert not requests
+                    move_key(b"l")
+                    output = until(master, b"\x1b[?25l")
+                    assert b"Alex" in output and b"second" in output and b"disabled" not in output, output
+                    assert len(requests) == 1
+                    move_key(b"\x1b[B")
+                    move_key(b"\r")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes == [(issue_path + "/assignee", {user: "second"})], writes
+                    writes.clear()
+                    palette(b"assign")
+                    move_key(b"\x1bOQ")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes == [(issue_path + "/assignee", {user: "my-id"})], writes
+                    writes.clear()
+                    server.assignee = {user: "first"}
+                    palette(b"assign")
+                    move_key(b"\x1bOR")
+                    move_key(b"\x15")
+                    move_key(b"\x13")
+                    assert not writes
+                    move_key(b"\x1bOR")
+                    assert not writes
+                    server.assignee = {user: "second"}
+                    output = move_key(b"\x13")
+                    assert b"changed" in output and not writes, output
+                    move_key(b"\x1b")
+                    palette(b"assign")
+                    move_key(b"\x1bOR")
+                    move_key(b"\x13")
+                    assert writes == [(issue_path + "/assignee", {user: None})], writes
+                    writes.clear()
+                    server.assignee = None
+                    palette(b"assign")
+                    slow_started.clear()
+                    release_slow.clear()
+                    move_key(b"s")
+                    move_key(b"l")
+                    assert slow_started.wait(timeout=3)
+                    move_key(b"\x15")
+                    release_slow.set()
+                    move_key(b"z")
+                    move_key(b"z")
+                    output = until(master, b"\x1b[?25l")
+                    assert b"Lookup" in output and b"Outdated" not in output, output
+                    move_key(b"\x13")
+                    assert writes == [(issue_path + "/assignee", {user: "zz"})], writes
                     writes.clear()
                     palette(b"comment")
                     move_key(b"Y")

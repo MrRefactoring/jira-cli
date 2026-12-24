@@ -19,13 +19,14 @@ pub struct Values {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
+    Assignees { key: String, query: String },
     Catalog,
     Values(Values),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
-    value: String,
+    pub(super) value: String,
     label: Option<String>,
 }
 
@@ -52,7 +53,7 @@ impl Suggestion {
         Self { value, label }
     }
 
-    fn line(&self, width: usize) -> Line<'_> {
+    pub(super) fn line(&self, width: usize) -> Line<'_> {
         let Some(label) = self.label.as_deref() else {
             return Line::raw(self.value.as_str());
         };
@@ -201,6 +202,7 @@ impl Hints {
 
     pub fn receive(&mut self, request: Lookup, response: Option<Response>) {
         match request {
+            Lookup::Assignees { .. } => return,
             Lookup::Catalog => {
                 self.catalog = Some(match response {
                     Some(Response::Catalog(c)) => c,

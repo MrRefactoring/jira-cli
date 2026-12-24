@@ -148,11 +148,8 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
             }
             Assign => {
                 let assignee = current.get("assignee").ok_or("Assignee unavailable.")?;
-                if !assignee.is_null() {
-                    form.text = assignee[account]
-                        .as_str()
-                        .ok_or("Unknown assignee.")?
-                        .into();
+                if !assignee.is_null() && !assignee[account].is_string() {
+                    return Err("Unknown assignee.");
                 }
             }
             Move => {
@@ -198,40 +195,45 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
             req
         }
         Assign => {
-            let value = form.text.trim();
-            if value.is_empty() {
-                return Err("Enter a user or @me.");
-            }
-            let value = if value == "@me" {
-                crate::auth::user_id(cli, p)
-                    .await
-                    .map_err(|_| "Cannot identify current user.")?
-            } else {
-                value.into()
-            };
             if current.get("assignee").is_none()
                 || current["assignee"][account] != form.original["assignee"][account]
             {
                 return Err("Assignee changed. Reopen to review.");
             }
-            if current["assignee"][account] == value {
-                return Err("Already assigned to this user.");
+            let value = match (form.unassign, form.text.trim()) {
+                (true, "") => None,
+                (true, _) | (_, "") => {
+                    return Err("Enter a user, choose F2 for yourself or F3 to unassign.");
+                }
+                (_, "@me") => Some(
+                    crate::auth::user_id(cli, p)
+                        .await
+                        .map_err(|_| "Cannot identify current user.")?,
+                ),
+                (_, user) => Some(user.to_string()),
+            };
+            if current["assignee"][account].as_str() == value.as_deref() {
+                return Err(if value.is_some() {
+                    "Already assigned to this user."
+                } else {
+                    "Already unassigned."
+                });
             }
             if dc {
-                server
+                let mut req = server
                     .issues()
-                    .assign_issue(
-                        key,
-                        jira::server::models::User {
-                            name: Some(value),
-                            ..Default::default()
-                        },
-                    )
+                    .assign_issue(key, Default::default())
                     .config()
+                    .map_err(|_| invalid)?;
+                req.body = Some(jira::core::Body::Json(json!({"name":value})));
+                req
             } else {
-                cloud.issues().assign_issue(key, Some(value)).config()
+                cloud
+                    .issues()
+                    .assign_issue(key, value)
+                    .config()
+                    .map_err(|_| invalid)?
             }
-            .map_err(|_| invalid)?
         }
         Comment => {
             let body = text::Format::Markdown

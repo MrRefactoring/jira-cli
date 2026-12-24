@@ -1,10 +1,12 @@
 use super::{Action, BoardTab, Browser, clean, label};
+use super::{Lookup, Response, Suggestion};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     prelude::*,
     widgets::{Block, Clear, List, ListState, Paragraph, Wrap},
 };
 use serde_json::Value;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum IssueAction {
@@ -43,6 +45,7 @@ pub struct IssueForm {
     pub original: Value,
     pub text: String,
     pub description: String,
+    pub unassign: bool,
 }
 
 #[derive(Clone)]
@@ -61,7 +64,16 @@ pub enum IssueReply {
     Blocked(&'static str),
 }
 
+#[derive(Default)]
+struct Assignees {
+    pending: bool,
+    users: Vec<Suggestion>,
+    selected: usize,
+    notice: Option<&'static str>,
+}
+
 pub(super) struct Menu {
+    assignees: Assignees,
     commands: Vec<IssueAction>,
     query: Option<String>,
     index: usize,
@@ -93,6 +105,7 @@ impl Browser {
             return;
         }
         self.issue_menu = Some(Menu {
+            assignees: Assignees::default(),
             commands: [View, Edit, Move, Assign, Comment, CopyKey, CopyLink, Open]
                 .into_iter()
                 .filter(|a| !self.read_only || !a.writes())
@@ -163,6 +176,13 @@ impl Browser {
 
     pub(super) fn issue_click(&mut self, pos: Position) -> Action {
         let menu = self.issue_menu.as_mut().unwrap();
+        if menu.request.form.is_some() && menu.request.action == Assign && menu.rect.contains(pos) {
+            let i = menu.offset + usize::from(pos.y - menu.rect.y);
+            if i < menu.assignees.users.len() {
+                menu.assignees.selected = i;
+                return menu.edit(KeyCode::Enter.into());
+            }
+        }
         if menu.request.form.is_none() && menu.rect.contains(pos) {
             let i = menu.offset + usize::from(pos.y - menu.rect.y);
             if i < menu.choices().len() {
@@ -175,6 +195,37 @@ impl Browser {
 }
 
 impl Menu {
+    pub(super) fn lookup(&self) -> Option<(Lookup, Duration)> {
+        if self.blocked || !self.assignees.pending {
+            return None;
+        }
+        let query = self.request.form.as_ref()?.text.trim().to_owned();
+        Some((
+            Lookup::Assignees {
+                key: self.request.key.clone(),
+                query,
+            },
+            Duration::from_millis(300),
+        ))
+    }
+
+    pub(super) fn receive(&mut self, lookup: &Lookup, response: Option<Response>) {
+        if !self.lookup().is_some_and(|(key, _)| &key == lookup) {
+            return;
+        }
+        self.assignees.pending = false;
+        self.assignees.notice = match response {
+            Some(Response::Values(users)) if !users.is_empty() => {
+                self.assignees.users = users;
+                None
+            }
+            Some(Response::Values(_)) => {
+                Some("No matching assignees. You can enter an identifier.")
+            }
+            _ => Some("Lookup failed. Enter an identifier or retry."),
+        };
+    }
+
     fn choices(&self) -> Vec<IssueAction> {
         let q = self.query.as_deref().unwrap_or("").to_lowercase();
         self.commands
@@ -205,6 +256,35 @@ impl Menu {
             return Action::Issue(Box::new(self.request.clone()));
         }
         let form = self.request.form.as_mut().unwrap();
+        if self.request.action == Assign {
+            let picker = &mut self.assignees;
+            match key.code {
+                Up => {
+                    picker.selected = picker.selected.saturating_sub(1);
+                    return Action::Stay;
+                }
+                Down => {
+                    picker.selected =
+                        (picker.selected + 1).min(picker.users.len().saturating_sub(1));
+                    return Action::Stay;
+                }
+                F(2) | F(3) | Enter | Tab => {
+                    form.text = match key.code {
+                        F(2) => "@me".into(),
+                        F(3) => String::new(),
+                        _ => match picker.users.get(picker.selected) {
+                            Some(user) => user.value.clone(),
+                            None => return Action::Stay,
+                        },
+                    };
+                    form.unassign = key.code == F(3);
+                    self.cursor = form.text.len();
+                    *picker = Assignees::default();
+                    return Action::Stay;
+                }
+                _ => {}
+            }
+        }
         if matches!(key.code, Tab | BackTab) && self.request.action == Edit {
             self.description = !self.description;
             self.cursor = if self.description {
@@ -247,6 +327,14 @@ impl Menu {
             }
             _ => {}
         }
+        if self.request.action == Assign && matches!(key.code, Char(_) | Delete | Backspace) {
+            form.unassign = false;
+            let query = text.trim();
+            self.assignees = Assignees {
+                pending: query.chars().count() >= 2 && !"@me".starts_with(query),
+                ..Default::default()
+            };
+        }
         Action::Stay
     }
 
@@ -273,10 +361,78 @@ impl Menu {
         frame.render_widget(block, rect);
         let [body, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
-        let hint = if let Some(form) = form {
+        let hint = if let Some(form) = form
+            && self.request.action == Assign
+        {
+            let picker = &self.assignees;
+            let [header, input, quick, list, message] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+                Constraint::Length(2),
+            ])
+            .areas(body);
+            let current = &form.original["assignee"];
+            let id = if dc { "name" } else { "accountId" };
+            let name = current["displayName"]
+                .as_str()
+                .or_else(|| current[id].as_str())
+                .unwrap_or("Unassigned");
+            let field = if dc { "username" } else { "account ID" };
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Current: {} · Search or enter {field}",
+                    clean(name)
+                ))
+                .cyan(),
+                header,
+            );
+            let mut text = form.text.clone();
+            text.insert(self.cursor, '▏');
+            frame.render_widget(
+                Paragraph::new(if form.unassign {
+                    "Unassign on save".into()
+                } else {
+                    text
+                })
+                .bold(),
+                input,
+            );
+            frame.render_widget(
+                Paragraph::new("F2 Assign to me   F3 Unassign   Ctrl+U Clear").yellow(),
+                quick,
+            );
+            let mut state = ListState::default().with_selected(Some(picker.selected));
+            frame.render_stateful_widget(
+                List::new(
+                    picker
+                        .users
+                        .iter()
+                        .map(|user| user.line(usize::from(list.width))),
+                )
+                .highlight_style(Style::new().reversed()),
+                list,
+                &mut state,
+            );
+            self.rect = list;
+            self.offset = state.offset();
+            let status = if picker.pending {
+                Some("Searching…")
+            } else {
+                picker.notice
+            };
+            frame.render_widget(
+                Paragraph::new(self.error.or(status).unwrap_or("")).wrap(Wrap { trim: false }),
+                message,
+            );
+            if self.blocked {
+                "Esc Close"
+            } else {
+                "↑↓ Select   Enter/Tab Choose   Ctrl+S Save   Esc Cancel"
+            }
+        } else if let Some(form) = form {
             let heading = match self.request.action {
-                Assign if dc => "Username or @me",
-                Assign => "Account ID or @me",
                 Edit if !self.description => "Summary · Tab for description",
                 Edit => "Description (Markdown) · Tab for summary",
                 _ => "Comment (Markdown)",
