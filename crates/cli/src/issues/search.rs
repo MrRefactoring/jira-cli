@@ -86,6 +86,7 @@ impl Search {
                 Ok(rows)
             },
             async |query| validate(&p, query).await,
+            |request| super::suggestions::lookup(&p, request),
         )
         .await;
         #[cfg(not(feature = "tui"))]

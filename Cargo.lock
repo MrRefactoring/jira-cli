@@ -1612,6 +1612,7 @@ dependencies = [
  "jira",
  "ratatui",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ import tempfile
 import termios
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -43,6 +43,24 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.endswith("/jql/autocompletedata"):
+            completions.append((url.path, url.query))
+            fields = [{"value": field, "displayName": field, "operators": ["=", "in"], "types": []}
+                      for field in ("project", "status", "summary")]
+            functions = [{"value": "currentUser()", "displayName": "currentUser()", "types": []}]
+            return self.reply({"visibleFieldNames": fields, "visibleFunctionNames": functions})
+        if url.path.endswith("/jql/autocompletedata/suggestions"):
+            params = parse_qs(url.query)
+            completions.append((url.path, params))
+            if params.get("fieldValue") == ["Out"]:
+                slow_started.set()
+                if not release_slow.wait(timeout=8):
+                    return
+                try:
+                    return self.reply({"results": [{"value": "Outdated", "displayName": "Outdated"}]})
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            return self.reply({"results": [{"value": v, "displayName": v} for v in ("In Progress", "In Review")]})
         query = parse_qs(url.query)["jql"][0]
         params = parse_qs(url.query)
         if "validateQuery" in params:
@@ -80,6 +98,9 @@ def exercise(binary, command, deployment, path):
                JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment,
                TERM="xterm-256color")
     requests.clear()
+    completions.clear()
+    slow_started.clear()
+    release_slow.clear()
     master, slave = pty.openpty()
     try:
         termios.tcsetwinsize(slave, (25, 115))
@@ -106,6 +127,28 @@ def exercise(binary, command, deployment, path):
                 os.write(master, b"\r")
                 until(master, b"Updated")
                 assert requests == expected + [(path, 'project = "QA"')], requests
+                os.write(master, b"\x06\x15sta")
+                until(master, b"status")
+                os.write(master, b"\t = Out")
+                deadline = time.monotonic() + 4
+                while not slow_started.is_set():
+                    assert time.monotonic() < deadline, completions
+                    if select.select([master], [], [], 0.05)[0]:
+                        os.read(master, 8192)
+                os.write(master, b"\x15status = In")
+                until(master, b"Review")
+                release_slow.set()
+                os.write(master, b"\x1b[B\r")
+                until(master, b"Search")
+                assert requests == expected + [(path, 'project = "QA"')], requests
+                os.write(master, b"\r")
+                until(master, b"Second")
+                assert requests[-1] == (path, 'status = "In Review"'), requests
+                base = "/rest/api/" + ("3" if deployment == "cloud" else "2") + "/jql/autocompletedata"
+                assert completions == [(base, "")] + [
+                    (base + "/suggestions", {"fieldName": ["status"], "fieldValue": [value]})
+                    for value in ("Out", "In")
+                ], completions
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0
@@ -119,7 +162,10 @@ def exercise(binary, command, deployment, path):
 
 
 requests = []
-with tempfile.TemporaryDirectory() as home, HTTPServer(("127.0.0.1", 0), Jira) as server:
+completions = []
+slow_started = threading.Event()
+release_slow = threading.Event()
+with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Jira) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     binaries = Path(sys.argv[1]).resolve()
     exercise(binaries / "jira", ["tui"], "cloud", "/rest/api/3/search/jql")

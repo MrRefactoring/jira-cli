@@ -148,9 +148,14 @@ Use
 .Cm issue list Fl Fl tui
 to keep the configured list defaults.
 Use / for a local filter and Ctrl+F to edit JQL.
+Suggestions appear automatically or with Ctrl+Space.
+Use the arrow keys to select a suggestion and Enter or Tab to insert it.
+Esc dismisses the menu.
+With the menu closed, Enter runs the query.
+After 300 ms, Jira receives the field and value fragment for suggestions.
 Press F5 to validate the draft on Jira and keep editing.
 Ctrl+Enter also validates the query if the terminal distinguishes it from Enter.
-Press Enter to submit a query, r to refresh or q to quit.
+In the issue list press r to refresh or q to quit.
 The tui feature is enabled by default.
 .It Cm issue
 List, view, create, edit, assign, transition, move or delete issues.

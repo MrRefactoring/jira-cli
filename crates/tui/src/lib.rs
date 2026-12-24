@@ -1,3 +1,6 @@
+mod completion;
+use completion::Hints;
+pub use completion::{Catalog, Lookup, Response, Values};
 use jira::jql::parser::{TokenKind, parse};
 use ratatui::{
     crossterm::{
@@ -34,6 +37,7 @@ struct Browser {
     filter: String,
     draft: String,
     cursor: usize,
+    hints: Hints,
     notice: Option<Validation>,
     search_failed: bool,
     mode: Mode,
@@ -61,6 +65,7 @@ impl Browser {
             filter: String::new(),
             draft: String::new(),
             cursor: 0,
+            hints: Hints::default(),
             notice: None,
             search_failed: false,
             mode: Mode::Browse,
@@ -250,6 +255,7 @@ impl Browser {
                 right,
             );
         }
+        self.hints.draw(frame, body, (cursor - scroll) as u16);
         let hint = match self.mode {
             Mode::Browse if self.help => {
                 " ↑/k ↓/j Move   Home/End First/last   Enter Details   Esc Back   r Refresh   q Quit"
@@ -257,10 +263,76 @@ impl Browser {
             Mode::Browse => {
                 " ↑↓ Move  Enter Details  / Find  Ctrl+F JQL  r Refresh  ? Help  q Quit"
             }
-            Mode::Query => " F5 / Ctrl+Enter Validate  Enter Search  Ctrl+U Clear  Esc Cancel",
+            Mode::Query if self.hints.open() => {
+                " ↑↓ Select  Enter/Tab Insert  Esc Dismiss  F5 Validate"
+            }
+            Mode::Query => {
+                " Ctrl+Space Suggest  F5 Validate  Enter Search  Ctrl+U Clear  Esc Cancel"
+            }
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
+    }
+
+    fn edit(&mut self, key: KeyEvent) -> Action {
+        use KeyCode::*;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        self.hints.close();
+        match key.code {
+            Esc => self.mode = Mode::Browse,
+            F(5) | Enter if self.mode == Mode::Query && (key.code == F(5) || ctrl) => {
+                return if self.draft.trim().is_empty() {
+                    Action::Stay
+                } else {
+                    Action::Validate
+                };
+            }
+            Enter if self.mode == Mode::Query => {
+                if !self.draft.trim().is_empty() {
+                    return Action::Search(self.draft.clone());
+                }
+                return Action::Stay;
+            }
+            Enter => {
+                self.filter = self.draft.clone();
+                self.mode = Mode::Browse;
+            }
+            Char('u') if ctrl => {
+                self.draft.clear();
+                self.cursor = 0;
+            }
+            Home => self.cursor = 0,
+            End => self.cursor = self.draft.len(),
+            Left | Backspace if self.cursor > 0 => {
+                self.cursor = self.draft[..self.cursor]
+                    .char_indices()
+                    .next_back()
+                    .unwrap()
+                    .0;
+                if key.code == Backspace {
+                    self.draft.remove(self.cursor);
+                }
+            }
+            Right if self.cursor < self.draft.len() => {
+                self.cursor += self.draft[self.cursor..].chars().next().unwrap().len_utf8()
+            }
+            Delete if self.cursor < self.draft.len() => {
+                self.draft.remove(self.cursor);
+            }
+            Char(c) if !ctrl && !c.is_control() => {
+                self.draft.insert(self.cursor, c);
+                self.cursor += c.len_utf8();
+            }
+            _ => return Action::Stay,
+        }
+        if self.mode == Mode::Query {
+            if matches!(key.code, Char(_) | Backspace | Delete) {
+                self.hints.update(&self.draft, self.cursor, false);
+            }
+        } else {
+            self.filter_rows();
+        }
+        Action::Stay
     }
 
     fn key(&mut self, key: KeyEvent) -> Action {
@@ -271,58 +343,23 @@ impl Browser {
         }
         self.search_failed = false;
         self.notice = None;
+        if self.mode == Mode::Query {
+            if key.code == Null || (ctrl && matches!(key.code, Char(' ' | '@'))) {
+                self.hints.update(&self.draft, self.cursor, true);
+                return Action::Stay;
+            }
+            if self.hints.open() && !ctrl {
+                match key.code {
+                    Up | Down => self.hints.step(key.code == Down),
+                    Tab | Enter => self.hints.accept(&mut self.draft, &mut self.cursor),
+                    Esc => self.hints.close(),
+                    _ => return self.edit(key),
+                }
+                return Action::Stay;
+            }
+        }
         if self.mode != Mode::Browse {
-            match key.code {
-                Esc => self.mode = Mode::Browse,
-                F(5) | Enter if self.mode == Mode::Query && (key.code == F(5) || ctrl) => {
-                    return if self.draft.trim().is_empty() {
-                        Action::Stay
-                    } else {
-                        Action::Validate
-                    };
-                }
-                Enter if self.mode == Mode::Query => {
-                    if !self.draft.trim().is_empty() {
-                        return Action::Search(self.draft.clone());
-                    }
-                    return Action::Stay;
-                }
-                Enter => {
-                    self.filter = self.draft.clone();
-                    self.mode = Mode::Browse;
-                }
-                Char('u') if ctrl => {
-                    self.draft.clear();
-                    self.cursor = 0;
-                }
-                Home => self.cursor = 0,
-                End => self.cursor = self.draft.len(),
-                Left | Backspace if self.cursor > 0 => {
-                    self.cursor = self.draft[..self.cursor]
-                        .char_indices()
-                        .next_back()
-                        .unwrap()
-                        .0;
-                    if key.code == Backspace {
-                        self.draft.remove(self.cursor);
-                    }
-                }
-                Right if self.cursor < self.draft.len() => {
-                    self.cursor += self.draft[self.cursor..].chars().next().unwrap().len_utf8()
-                }
-                Delete if self.cursor < self.draft.len() => {
-                    self.draft.remove(self.cursor);
-                }
-                Char(c) if !ctrl && !c.is_control() => {
-                    self.draft.insert(self.cursor, c);
-                    self.cursor += c.len_utf8();
-                }
-                _ => return Action::Stay,
-            }
-            if self.mode != Mode::Query {
-                self.filter_rows();
-            }
-            return Action::Stay;
+            return self.edit(key);
         }
         let last = self.visible.len().saturating_sub(1);
         let i = self.selection.selected().unwrap_or_default();
@@ -379,11 +416,12 @@ impl Drop for Screen {
     }
 }
 
-pub async fn browse(
+pub async fn browse<F: Future<Output = Result<Response>>>(
     query: String,
     refresh_seconds: u32,
     mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
     mut validate: impl AsyncFnMut(String) -> Result<Validation>,
+    lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
     let rows = search(query.clone()).await?;
     let mut browser = Browser::new(query, rows);
@@ -397,8 +435,34 @@ pub async fn browse(
     };
     let interval = Duration::from_secs(u64::from(refresh_seconds));
     let mut last = Instant::now();
-    loop {
+    let mut pending = None;
+    'screen: loop {
         terminal.draw(|frame| browser.draw(frame))?;
+        let request = browser.hints.request();
+        if let Some((key, delay)) = request {
+            if pending.as_ref().is_none_or(|(k, _)| *k != key) {
+                let future = lookup(key.clone());
+                pending = Some((
+                    key,
+                    Box::pin(async move {
+                        tokio::time::sleep(delay).await;
+                        future.await
+                    }),
+                ));
+            }
+            let (key, future) = pending.as_mut().unwrap();
+            while !event::poll(Duration::ZERO)? {
+                if let Ok(result) =
+                    tokio::time::timeout(Duration::from_millis(16), future.as_mut()).await
+                {
+                    browser.hints.receive(key.clone(), result.ok());
+                    pending = None;
+                    continue 'screen;
+                }
+            }
+        } else {
+            pending = None;
+        }
         let action = if !interval.is_zero()
             && browser.mode == Mode::Browse
             && !event::poll(interval.saturating_sub(last.elapsed()))?
@@ -469,5 +533,84 @@ mod tests {
         }
         assert!(matches!(state.key(key(KeyCode::Enter)),Action::Search(q) if q=="x = 'Я'"));
         assert_eq!(state.query, "x = '🌳'");
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    fn editor(text: &str, cursor: usize) -> Browser {
+        let mut b = Browser::new(text.into(), vec![]);
+        b.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        b.cursor = cursor;
+        b.hints.receive(
+            Lookup::Catalog,
+            Some(Response::Catalog(Catalog {
+                fields: vec![
+                    ("status".into(), vec!["=".into(), "in".into()]),
+                    ("state".into(), vec![]),
+                ],
+                functions: vec!["currentUser()".into()],
+            })),
+        );
+        b
+    }
+
+    #[test]
+    fn tab_and_enter_insert_only_the_active_token() {
+        for key in [KeyCode::Tab, KeyCode::Enter] {
+            let s = "summary ~ '🌳'  aNd  sta = Open";
+            let mut b = editor(s, s.find("sta").unwrap() + 3);
+            b.key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+            assert!(b.hints.open());
+            b.key(KeyCode::Up.into());
+            assert!(matches!(b.key(key.into()), Action::Stay));
+            assert_eq!(b.draft, s.replace("sta", "state"));
+            assert_eq!(b.cursor, b.draft.find(" = Open").unwrap());
+            assert!(!b.hints.open());
+            assert!(matches!(b.key(KeyCode::Enter.into()), Action::Search(_)));
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_before_cancel_and_validation_stays_separate() {
+        let mut b = editor("status", 6);
+        b.key(KeyCode::Char(' ').into());
+        assert!(b.hints.open());
+        b.key(KeyCode::Esc.into());
+        assert!(!b.hints.open() && b.mode == Mode::Query);
+        b.key(KeyCode::Null.into());
+        assert!(b.hints.open());
+        assert!(matches!(
+            b.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            Action::Validate
+        ));
+        assert_eq!(b.draft, "status ");
+        assert!(!b.hints.open());
+        b.key(KeyCode::Esc.into());
+        assert!(b.mode == Mode::Browse);
+    }
+
+    #[test]
+    fn predicate_lookups_use_only_the_field_and_fragment() {
+        let s = "project = SECRET AND status CHANGED BY ";
+        let mut b = editor(s, s.len());
+        b.key(KeyCode::Char('a').into());
+        let (lookup, delay) = b.hints.request().unwrap();
+        assert!(delay <= Duration::from_millis(300) && !delay.is_zero());
+        assert_eq!(
+            lookup,
+            Lookup::Values(Values {
+                field: "status".into(),
+                predicate: Some("BY".into()),
+                prefix: "a".into()
+            })
+        );
+        b.hints
+            .receive(lookup, Some(Response::Values(vec!["Alice Smith".into()])));
+        assert!(b.hints.request().is_none());
+        b.key(KeyCode::Tab.into());
+        assert_eq!(b.draft, format!("{s}\"Alice Smith\""));
     }
 }

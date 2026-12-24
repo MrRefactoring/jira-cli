@@ -17,6 +17,8 @@ pub(crate) use prompts::choose;
 mod queries;
 pub(crate) mod schema;
 mod search;
+#[cfg(feature = "tui")]
+mod suggestions;
 mod templates;
 mod text;
 mod transition_plan;
