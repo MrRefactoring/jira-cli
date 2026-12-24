@@ -60,7 +60,7 @@ fn choose(
     }
 }
 
-async fn individual(client: &jira::Client, dc: bool, key: &str) -> Result<Value> {
+pub(super) async fn individual(client: &jira::Client, dc: bool, key: &str) -> Result<Value> {
     let mut req = if dc {
         jira::server::ServerClient::new(client.clone())
             .issues()

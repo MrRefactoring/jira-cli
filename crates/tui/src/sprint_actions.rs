@@ -452,6 +452,8 @@ mod tests {
             title: String::new(),
             sprints: vec![],
             columns: vec![],
+            status_columns: Default::default(),
+            card_statuses: Default::default(),
             positions: Default::default(),
         });
         for palette in [false, true] {

@@ -130,6 +130,8 @@ pub(super) async fn load(
         title,
         sprints,
         columns,
+        status_columns: statuses,
+        card_statuses: HashMap::new(),
         positions: HashMap::new(),
     };
     let mut rows = Vec::new();
@@ -272,7 +274,7 @@ pub(super) async fn load(
         if unmapped > 0 {
             let col = issue["fields"]["status"]["id"]
                 .as_str()
-                .and_then(|id| statuses.get(id))
+                .and_then(|id| board.status_columns.get(id))
                 .copied()
                 .unwrap_or(unmapped);
             if col == board.columns.len() {
@@ -280,6 +282,11 @@ pub(super) async fn load(
             }
             if let Some(key) = issue["key"].as_str() {
                 board.positions.insert(key.to_owned(), col);
+                if let Some(status) = issue["fields"]["status"]["id"].as_str() {
+                    board
+                        .card_statuses
+                        .insert(key.to_owned(), status.to_owned());
+                }
             }
         }
         rows.push(normalize(issue, true, cli));

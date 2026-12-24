@@ -1,5 +1,7 @@
 mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
+mod card_moves;
+pub use card_moves::CardMove;
 mod completion;
 mod navigation;
 mod sprint_actions;
@@ -56,6 +58,7 @@ struct Browser {
     list_area: Rect,
     read_only: bool,
     dc: bool,
+    moves: Option<card_moves::Dialog>,
     dialog: Option<sprint_actions::Dialog>,
     feedback: Option<&'static str>,
     mode: Mode,
@@ -94,6 +97,7 @@ impl Browser {
             list_area: Rect::default(),
             read_only: true,
             dc: false,
+            moves: None,
             dialog: None,
             feedback: None,
             mode: Mode::Browse,
@@ -400,6 +404,9 @@ impl Browser {
             {
                 " Tab Menu  Esc Sprints  Enter Details  / Find  r Refresh  q Quit"
             }
+            Mode::Browse if self.kanban() && !self.read_only => {
+                " m Move  Shift+←→ Adjacent  Enter Details  Tab Menu  r Refresh  q Quit"
+            }
             Mode::Browse if self.board.as_ref().is_some_and(|b| b.sprints.len() > 1) => {
                 " Tab Menu  s/S Sprint  ←→ Columns  ↑↓ Cards  Enter Details  r Refresh  q Quit"
             }
@@ -423,6 +430,9 @@ impl Browser {
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
+        if let Some(dialog) = self.moves.as_mut() {
+            dialog.draw(frame);
+        }
         if let Some(dialog) = self.dialog.as_mut() {
             dialog.draw(frame);
         }
@@ -496,6 +506,13 @@ impl Browser {
             return Action::Quit;
         }
         self.feedback = None;
+        if let Some(dialog) = self.moves.as_mut() {
+            if key.code == Esc {
+                self.moves = None;
+                return Action::Stay;
+            }
+            return dialog.key(key);
+        }
         if self.dialog.is_some() {
             return self.dialog_key(key);
         }
@@ -544,6 +561,13 @@ impl Browser {
         }
         if let Some(action) = self.sprint_key(key.code) {
             return action;
+        }
+        if self.kanban()
+            && !ctrl
+            && (key.code == Char('m')
+                || key.modifiers.contains(KeyModifiers::SHIFT) && matches!(key.code, Left | Right))
+        {
+            return self.begin_move(key.code);
         }
         if self.board_key(key.code) {
             return Action::Stay;
@@ -603,6 +627,8 @@ enum Action {
     Open(Target),
     ReloadBoard(BoardRequest),
     ExpandGroup(usize, BoardRequest),
+    Transitions(String, Option<usize>),
+    MoveCard(Box<CardMove>),
     PreviewSprint(i64, i64),
     SaveSprint(Box<SprintChange>),
     Search(String),
@@ -642,7 +668,9 @@ pub struct View {
     pub board: Option<Board>,
 }
 
-pub struct Start<W, P> {
+pub struct Start<W, P, T, M> {
+    pub transitions: T,
+    pub move_card: M,
     pub preview: P,
     pub save: W,
     pub read_only: bool,
@@ -655,6 +683,8 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     start: Start<
         impl AsyncFn(SprintChange) -> std::result::Result<(), SprintError>,
         impl AsyncFn(i64, i64) -> std::result::Result<SprintTotals, SprintError>,
+        impl AsyncFn(String) -> std::result::Result<Vec<Value>, &'static str>,
+        impl AsyncFn(CardMove) -> std::result::Result<(), &'static str>,
     >,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
@@ -720,6 +750,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             pending = None;
         }
         let action = if !interval.is_zero()
+            && browser.moves.is_none()
             && browser.dialog.is_none()
             && browser.mode == Mode::Browse
             && !event::poll(interval.saturating_sub(last.elapsed()))?
@@ -728,6 +759,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         } else {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => browser.key(key),
+                Event::Mouse(_) if browser.moves.is_some() => continue,
                 Event::Mouse(mouse) if browser.dialog.is_some() => {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         browser.menu_click(Position::new(mouse.column, mouse.row))
@@ -775,6 +807,32 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         }
         match action {
             Action::Stay => {}
+            Action::Transitions(key, target) => match (start.transitions)(key).await {
+                Ok(rows) => browser.show_moves(rows, target),
+                Err(message) => browser.feedback = Some(message),
+            },
+            Action::MoveCard(change) => match (start.move_card)(*change).await {
+                Ok(()) => {
+                    browser.moves = None;
+                    let request = browser.board.as_ref().unwrap().request;
+                    match open(Target::Board(request), false).await {
+                        Ok(view) => {
+                            browser.set_view(view);
+                            browser.feedback = Some(" Transition submitted.");
+                        }
+                        Err(_) => {
+                            browser.feedback =
+                                Some(" Transition submitted. Refresh failed. Press r.")
+                        }
+                    }
+                    last = Instant::now();
+                }
+                Err(message) => {
+                    if let Some(dialog) = &mut browser.moves {
+                        dialog.block(message);
+                    }
+                }
+            },
             Action::PreviewSprint(board, id) => match (start.preview)(board, id).await {
                 Ok(totals) => {
                     if let Some(dialog) = browser.dialog.as_mut() {

@@ -28,6 +28,10 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path.endswith("/issue/DEV-1/transitions"):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            writes.append((url.path, payload))
+            return self.reply({}, 204)
         if url.path.startswith("/rest/agile/1.0/sprint"):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append((url.path, payload))
@@ -75,6 +79,22 @@ class Jira(BaseHTTPRequestHandler):
         if url.path.endswith("/filter/favourite"):
             requests.append((url.path, None))
             return self.reply([{"name": "Release", "id": "51"}])
+        if url.path.endswith("/issue/DEV-1/transitions"):
+            assert parse_qs(url.query)["expand"] == ["transitions.fields"]
+            requests.append((url.path, None))
+            if server.single:
+                return self.reply({"transitions": [{"id": "11", "name": "Begin", "to": {"id": "2", "name": "Started"}}]})
+            return self.reply({"transitions": [
+                {"id": "11", "name": "Begin", "to": {"id": "2", "name": "Started"}},
+                {"id": "12", "name": "Accept", "to": {"id": "2", "name": "Started"},
+                 "fields": {"customfield_10": {"name": "Points", "required": True, "schema": {"type": "number"}},
+                            "customfield_11": {"name": "Reason", "required": True, "schema": {"type": "option"},
+                                               "allowedValues": [{"id": "9", "value": "Approved"}]}}},
+                {"id": "13", "name": "Finish", "to": {"id": "5", "name": "Closed"}, "isAvailable": False},
+            ]})
+        if url.path.endswith("/issue/DEV-1"):
+            requests.append((url.path, None))
+            return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source}}})
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
             return self.reply({"filter": {"id": "53"}, "name": "Delivery", "type": server.kind,
@@ -444,6 +464,80 @@ def navigation(binary, deployment, width):
         os.close(slave)
     saved = subprocess.check_output([binary, "tui", "--print-jql"], cwd=home, env=env)
     assert saved.strip() == b"filter = 53", saved
+    server.kind = "kanban"
+    server.single = False
+    server.source = "1"
+    endpoint = "/rest/api/" + ("3" if deployment == "cloud" else "2") + "/issue/DEV-1/transitions"
+    for extra in ([], ["--read-only"]):
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (25, width))
+            with subprocess.Popen([binary, "tui", *extra], env=env, cwd=home, stdin=slave,
+                                  stdout=slave, stderr=slave) as child:
+                def move_key(data):
+                    requests.clear()
+                    os.write(master, data)
+                    return until(master, b"\x1b[?25l")
+
+                until(master, b"\x1b[?25l")
+                writes.clear()
+                output = move_key(b"m")
+                if extra:
+                    assert not requests
+                    move_key(b"\x1b[1;2C")
+                    assert not requests and not writes
+                else:
+                    assert requests == [(endpoint, None)], requests
+                    assert b"Begin" in output and b"Accept" in output and b"unavailable" in output, output
+                    move_key(b"\r")
+                    move_key(b"\x1b")
+                    assert not writes
+                    move_key(b"\x1b[1;2D")
+                    assert not requests
+                    move_key(b"\x1b[1;2C")
+                    assert requests == [(endpoint, None)], requests
+                    move_key(b"\r")
+                    server.source = "3"
+                    move_key(b"\x13")
+                    assert requests and not writes
+                    server.source = "1"
+                    move_key(b"\x13")
+                    assert not writes and not requests
+                    move_key(b"\x1b")
+                    move_key(b"\x1b[1;2C")
+                    move_key(b"j")
+                    output = move_key(b"\r")
+                    assert b"Points" in output, output
+                    move_key(b"\x13")
+                    assert not writes and not requests
+                    move_key(b"5")
+                    move_key(b"\t")
+                    move_key(b"9")
+                    output = move_key(b"\x13")
+                    assert writes == [(endpoint, {"transition": {"id": "12"}, "fields": {"customfield_10": 5, "customfield_11": {"id": "9"}}})], (writes, requests, output)
+                    assert requests[-1][0] == board_path + "/issue", requests
+                    writes.clear()
+                    move_key(b"m")
+                    move_key(b"j")
+                    move_key(b"\r")
+                    move_key(b"5")
+                    move_key(b"\t")
+                    move_key(b"9")
+                    server.single = True
+                    move_key(b"\x13")
+                    assert not writes and requests[-1] == (endpoint, None)
+                    move_key(b"\x1b")
+                    move_key(b"\x1b[1;2C")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes == [(endpoint, {"transition": {"id": "11"}})], writes
+                    writes.clear()
+                os.write(master, b"q")
+                until(master, b"\x1b[?1049l")
+                assert child.wait(timeout=5) == 0
+        finally:
+            os.close(master)
+            os.close(slave)
     server.kind = "scrum" if deployment == "cloud" else "kanban"
     server.sprints = [9]
     requests.clear()
