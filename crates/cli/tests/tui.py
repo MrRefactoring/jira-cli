@@ -65,6 +65,9 @@ class Jira(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     return
             return self.reply({"results": [{"value": v, "displayName": v} for v in ("In Progress", "In Review")]})
+        if url.path.endswith("/filter/42"):
+            requests.append((url.path, None))
+            return self.reply({"errorMessages": ["Unavailable"]}, server.filter_error)
         query = parse_qs(url.query)["jql"][0]
         params = parse_qs(url.query)
         if "validateQuery" in params:
@@ -80,6 +83,8 @@ class Jira(BaseHTTPRequestHandler):
                 self.reply({"issues": [], "total": 0, "warningMessages": warnings})
             return
         requests.append((url.path, query))
+        if "filter = 42" in query and server.search_error:
+            return self.reply({"errorMessages": ["Invalid search"]}, server.search_error)
         issues = [{"key": "OPS-1", "fields": {"summary": "First"}},
                   {"key": "OPS-2", "fields": {"summary": "Second"}}]
         if "QA" in query:
@@ -95,6 +100,7 @@ def until(fd, expected):
         if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
             raise AssertionError((expected, data[-700:]))
         data += os.read(fd, 8192)
+    return data
 
 
 def exercise(binary, command, deployment, path):
@@ -182,19 +188,33 @@ def restoration(binary):
                JIRA_HOST=host, JIRA_TYPE="cloud", TERM="xterm-256color")
     mine = "assignee = currentUser()"
 
-    def run(expected, *args, profile=None):
+    def run(expected, *args, profile=None, deployment="cloud", choice=None, failure=False):
+        path = "/rest/api/3/search/jql" if deployment == "cloud" else "/rest/api/2/search"
+        trace = [(path, expected)]
+        if choice:
+            trace.extend([(path.split("/search")[0] + "/filter/42", None), (path, mine)])
         requests.clear()
         master, slave = pty.openpty()
         try:
             termios.tcsetwinsize(slave, (25, 115))
-            settings = dict(env, JIRA_PROFILE=profile) if profile else env
+            settings = dict(env, JIRA_TYPE=deployment)
+            if profile:
+                settings["JIRA_PROFILE"] = profile
             with subprocess.Popen([binary, "tui", *args], env=settings, cwd=home,
                                   stdin=slave, stdout=slave, stderr=slave) as child:
                 try:
-                    until(master, b"Second")
-                    os.write(master, b"q")
-                    assert child.wait(timeout=5) == 0
-                    assert requests == [("/rest/api/3/search/jql", expected)], requests
+                    if failure:
+                        assert child.wait(timeout=5) != 0
+                    else:
+                        screen = until(master, b"Quit")
+                        assert b"Second" in screen
+                        if choice:
+                            assert b"F2 Reset locally" in screen
+                            os.write(master, choice)
+                            until(master, b"\x1b[")
+                        os.write(master, b"q")
+                        assert child.wait(timeout=5) == 0
+                    assert requests == trace, requests
                 finally:
                     if child.poll() is None:
                         child.kill()
@@ -209,6 +229,19 @@ def restoration(binary):
     run('project = "OPS"')
     run('(filter = 42) AND status = "Open"', "--filter", "042", "--status", "Open")
     run('(filter = 42) AND status = "Open"')
+    for deployment, status in (("cloud", 404), ("dc", 403)):
+        saved = '(filter = 42) AND status = "Open"'
+        if deployment == "dc":
+            run(saved, "--filter", "42", "--status", "Open", deployment=deployment)
+        server.filter_error = status
+        server.search_error = 401
+        run(saved, deployment=deployment, failure=True)
+        server.search_error = 400
+        run("filter = 42", "--filter", "42", deployment=deployment, failure=True)
+        run(saved, deployment=deployment, choice=b"\x1b")
+        run(saved, deployment=deployment, choice=b"\x1bOQ")
+        run(mine, deployment=deployment)
+        server.search_error = None
     config = Path(home, "config.toml")
     profiles = "".join(f'[profiles.{name}]\nhost = "{host}"\ntype = "cloud"\n' for name in ("work", "other"))
     config.write_text(profiles + '[issue.queries]\nteam = \'project = "PRIVATE"\'\n')
@@ -229,6 +262,7 @@ completions = []
 slow_started = threading.Event()
 release_slow = threading.Event()
 with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Jira) as server:
+    server.search_error = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     binaries = Path(sys.argv[1]).resolve()
     exercise(binaries / "jira", ["tui"], "cloud", "/rest/api/3/search/jql")

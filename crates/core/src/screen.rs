@@ -37,3 +37,11 @@ pub fn save(profile: &Profile, filters: &impl Serialize) -> Result<()> {
     )?;
     Ok(())
 }
+
+pub fn forget(profile: &Profile, filters: &impl Serialize) -> Result<()> {
+    open_state()?.execute(
+        "DELETE FROM tui_screen WHERE scope=?1 AND filters=?2",
+        params![scope(profile), serde_json::to_string(filters)?],
+    )?;
+    Ok(())
+}

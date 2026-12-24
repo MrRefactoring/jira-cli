@@ -45,7 +45,7 @@ impl Search {
             filters.project.clone_from(&p.default_project);
         }
         #[cfg(feature = "tui")]
-        let mut remember = !home
+        let remember = !home
             && !cli.no_config
             && self.text.is_none()
             && (source.is_none() || filters.query.is_some() || filters.filter.is_some());
@@ -87,25 +87,47 @@ impl Search {
                 .and_then(|tui| tui.refresh_seconds)
         };
         #[cfg(feature = "tui")]
-        return jira_rs_cli_tui::browse(
-            jql,
-            refresh.unwrap_or(30),
-            async |query| {
+        {
+            let search = async |query| {
                 let mut rows = Vec::new();
                 self.fetch(cli, &p, &selected, query, |row| {
                     rows.push(normalize(row, true, cli));
                     Ok(())
                 })
                 .await?;
-                if std::mem::take(&mut remember) {
-                    jira_rs_cli_core::screen::save(&p, &filters)?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(rows)
+            };
+            let (jql, rows, unavailable) = match search(jql.clone()).await {
+                Ok(rows) => (jql, rows, false),
+                Err(error) => {
+                    let status = error
+                        .downcast_ref::<jira::Error>()
+                        .and_then(jira::Error::status);
+                    if !home
+                        || !matches!(status, Some(400 | 403 | 404))
+                        || !filter_unavailable(&p, filters.filter.as_deref()).await
+                    {
+                        return Err(error);
+                    }
+                    let mine = super::Filters::default().query(None, None)?;
+                    let rows = search(mine.clone()).await?;
+                    (mine, rows, true)
                 }
-                Ok(rows)
-            },
-            async |query| validate(&p, query).await,
-            |request| super::suggestions::lookup(&p, request),
-        )
-        .await;
+            };
+            if remember {
+                jira_rs_cli_core::screen::save(&p, &filters)?;
+            }
+            return jira_rs_cli_tui::browse(
+                jql,
+                rows,
+                refresh.unwrap_or(30),
+                unavailable.then_some(|| jira_rs_cli_core::screen::forget(&p, &filters)),
+                search,
+                async |query| validate(&p, query).await,
+                |request| super::suggestions::lookup(&p, request),
+            )
+            .await;
+        }
         #[cfg(not(feature = "tui"))]
         unreachable!()
     }
@@ -173,6 +195,32 @@ impl Search {
         }
         Ok(())
     }
+}
+
+#[cfg(feature = "tui")]
+async fn filter_unavailable(p: &Profile, filter: Option<&str>) -> bool {
+    let Some(id) = filter.and_then(|id| id.parse::<i64>().ok()) else {
+        return false;
+    };
+    let Ok(client) = p.client(&p.deployment) else {
+        return false;
+    };
+    let error = if p.deployment == "dc" {
+        jira::server::ServerClient::new(client)
+            .filters()
+            .get_filter(id)
+            .send()
+            .await
+            .err()
+    } else {
+        jira::cloud::CloudClient::new(client)
+            .filters()
+            .get_filter(id)
+            .send()
+            .await
+            .err()
+    };
+    matches!(error.and_then(|e| e.status()), Some(403 | 404))
 }
 
 #[cfg(feature = "tui")]

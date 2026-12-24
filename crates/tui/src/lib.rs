@@ -40,6 +40,7 @@ struct Browser {
     hints: Hints,
     notice: Option<Validation>,
     search_failed: bool,
+    offer_reset: bool,
     mode: Mode,
     rows: Vec<Value>,
     visible: Vec<usize>,
@@ -68,6 +69,7 @@ impl Browser {
             hints: Hints::default(),
             notice: None,
             search_failed: false,
+            offer_reset: false,
             mode: Mode::Browse,
             rows,
             visible: vec![],
@@ -193,6 +195,9 @@ impl Browser {
             Some(Validation::Invalid(text)) => format!(" Invalid JQL: {}", clean(text)).red(),
             Some(Validation::Failed) => " Could not validate JQL with Jira".red(),
             None if self.search_failed => " Search failed. Previous results retained.".red(),
+            None if self.offer_reset && self.mode == Mode::Browse => {
+                " Filter unavailable. My issues shown. F2 Reset locally · Esc Keep".yellow()
+            }
             None => info.yellow(),
         };
         frame.render_widget(Paragraph::new(message), second);
@@ -365,6 +370,11 @@ impl Browser {
         let i = self.selection.selected().unwrap_or_default();
         match key.code {
             Char('q') => return Action::Quit,
+            F(2) if self.offer_reset => {
+                self.offer_reset = false;
+                return Action::Reset;
+            }
+            Esc if self.offer_reset => self.offer_reset = false,
             Char('?') => self.help = !self.help,
             Esc if self.help => self.help = false,
             Esc if self.detail => self.detail = false,
@@ -400,6 +410,7 @@ impl Browser {
 enum Action {
     Stay,
     Quit,
+    Reset,
     Search(String),
     Validate,
 }
@@ -418,13 +429,15 @@ impl Drop for Screen {
 
 pub async fn browse<F: Future<Output = Result<Response>>>(
     query: String,
+    rows: Vec<Value>,
     refresh_seconds: u32,
+    mut reset: Option<impl FnOnce() -> Result<()>>,
     mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
     mut validate: impl AsyncFnMut(String) -> Result<Validation>,
     lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
-    let rows = search(query.clone()).await?;
     let mut browser = Browser::new(query, rows);
+    browser.offer_reset = reset.is_some();
     let mut terminal = ratatui::try_init()?;
     let _screen = Screen {
         enhanced: std::io::stdout()
@@ -477,6 +490,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         match action {
             Action::Stay => {}
             Action::Quit => return Ok(()),
+            Action::Reset => {
+                if let Some(forget) = reset.take() {
+                    forget()?;
+                }
+            }
             Action::Validate => {
                 browser.notice = Some(
                     validate(browser.draft.clone())
@@ -489,6 +507,9 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     Ok(rows) => {
                         browser.mode = Mode::Browse;
                         browser.search_failed = false;
+                        if query != browser.query {
+                            browser.offer_reset = false;
+                        }
                         browser.refresh(query, rows);
                     }
                     Err(_) => browser.search_failed = true,

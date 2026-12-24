@@ -12,6 +12,8 @@ On first launch, `jira tui` shows your assigned issues. Later launches restore t
 
 The browser saves structured filters, Jira filter IDs and local query names in `state.db` after a successful search. It resolves local names again on startup. Free text and raw JQL leave the previous saved search intact. Use `--no-config` to skip reading and writing this state.
 
+If Jira confirms that a restored filter is unavailable, the browser shows your assigned issues with a warning. Press F2 to forget the saved search locally or Esc to keep it for the next launch. Neither action modifies Jira. An explicit `--filter` still reports the error.
+
 Both commands accept the same search filters. For example, `jira tui --project OPS --unresolved` opens unresolved issues in OPS. Append `--print-jql` to inspect the query without opening the browser.
 
 Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL and Ctrl+U to clear it. Syntax diagnostics run locally.
