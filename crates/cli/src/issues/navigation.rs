@@ -212,28 +212,7 @@ pub(super) async fn resolve(cli: &Cli, p: &Profile, target: Target) -> Result<(F
         Target::Query(name) => filters.query = Some(name),
         Target::Filter(id) => filters.filter = Some(id),
         Target::Project(key) => filters.project = Some(key),
-        Target::Board(id) => {
-            let client = p.client(&p.deployment)?;
-            let id = if p.deployment == "dc" {
-                jira::server::ServerClient::new(client)
-                    .board()
-                    .get_configuration(id)
-                    .send()
-                    .await?
-                    .filter
-                    .and_then(|f| f.id)
-            } else {
-                jira::agile::AgileClient::new(client)
-                    .board()
-                    .get_configuration(id)
-                    .send()
-                    .await?
-                    .filter
-                    .and_then(|f| f.id)
-            }
-            .ok_or("Board has no accessible filter")?;
-            filters.filter = Some(id);
-        }
+        Target::Board(_) => return Err("Expected a list selection".into()),
         Target::EnterId => return Err("Missing filter ID".into()),
     }
     let source = filters.source(cli, p, true).await?;

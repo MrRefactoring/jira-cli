@@ -97,8 +97,38 @@ impl Search {
                 .await?;
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(rows)
             };
-            let (jql, rows, unavailable) = match search(jql.clone()).await {
-                Ok(rows) => (jql, rows, false),
+            use jira_rs_cli_tui::{Target, View};
+            let open = async |target, save: bool| {
+                let (next, view) = if let Target::Board(id) = target {
+                    super::board::load(cli, &p, self, &selected, id).await?
+                } else {
+                    let (next, query) = super::navigation::resolve(cli, &p, target).await?;
+                    let rows = search(query.clone()).await?;
+                    (
+                        next,
+                        View {
+                            query,
+                            rows,
+                            board: None,
+                        },
+                    )
+                };
+                if save && !cli.no_config {
+                    jira_rs_cli_core::screen::save(&p, &next)?;
+                }
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(view)
+            };
+            let initial = if let Some(id) = filters.board {
+                open(Target::Board(id), false).await
+            } else {
+                search(jql.clone()).await.map(|rows| View {
+                    query: jql,
+                    rows,
+                    board: None,
+                })
+            };
+            let (view, unavailable) = match initial {
+                Ok(view) => (view, false),
                 Err(error) => {
                     let status = error
                         .downcast_ref::<jira::Error>()
@@ -111,7 +141,14 @@ impl Search {
                     }
                     let mine = super::Filters::default().query(None, None)?;
                     let rows = search(mine.clone()).await?;
-                    (mine, rows, true)
+                    (
+                        View {
+                            query: mine,
+                            rows,
+                            board: None,
+                        },
+                        true,
+                    )
                 }
             };
             if remember {
@@ -119,19 +156,11 @@ impl Search {
             }
             return jira_rs_cli_tui::browse(
                 jira_rs_cli_tui::Start {
-                    query: jql,
-                    rows,
+                    view,
                     refresh_seconds: refresh.unwrap_or(30),
                 },
                 async |section| super::navigation::load(cli, &p, section).await,
-                async |target| {
-                    let (next, query) = super::navigation::resolve(cli, &p, target).await?;
-                    let rows = search(query.clone()).await?;
-                    if !cli.no_config {
-                        jira_rs_cli_core::screen::save(&p, &next)?;
-                    }
-                    Ok((query, rows))
-                },
+                open,
                 unavailable.then_some(|| jira_rs_cli_core::screen::forget(&p, &filters)),
                 &search,
                 async |query| validate(&p, query).await,

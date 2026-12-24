@@ -5,6 +5,8 @@ use jira_rs_cli_core::{Profile, guard};
 use serde_json::{Value, json};
 
 mod assets;
+#[cfg(feature = "tui")]
+mod board;
 mod bulk;
 mod delete_plan;
 mod edit_plan;
@@ -235,6 +237,9 @@ pub struct Search {
 #[derive(Args, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Filters {
+    #[arg(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    board: Option<i64>,
     #[arg(long, help = "Use a local JQL query from [issue.queries]", conflicts_with_all = ["jql", "filter"])]
     query: Option<String>,
     #[arg(

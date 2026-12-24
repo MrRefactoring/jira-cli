@@ -1,3 +1,5 @@
+mod board;
+pub use board::Board;
 mod completion;
 mod navigation;
 use completion::Hints;
@@ -44,6 +46,8 @@ struct Browser {
     search_failed: bool,
     offer_reset: bool,
     sidebar: navigation::Sidebar,
+    board: Option<Board>,
+    empty_column: usize,
     mode: Mode,
     rows: Vec<Value>,
     visible: Vec<usize>,
@@ -74,6 +78,8 @@ impl Browser {
             search_failed: false,
             offer_reset: false,
             sidebar: navigation::Sidebar::default(),
+            board: None,
+            empty_column: 0,
             mode: Mode::Browse,
             rows,
             visible: vec![],
@@ -133,6 +139,23 @@ impl Browser {
         }
     }
 
+    fn reload(&self) -> Action {
+        match &self.board {
+            Some(board) => Action::ReloadBoard(board.id),
+            None => Action::Search(self.query.clone()),
+        }
+    }
+
+    fn set_view(&mut self, view: View) {
+        self.board = view.board;
+        self.empty_column = 0;
+        self.search_failed = false;
+        self.refresh(view.query, view.rows);
+        if self.selected().is_none() {
+            self.detail = false;
+        }
+    }
+
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let [header, body, footer] = Layout::vertical([
@@ -163,7 +186,12 @@ impl Browser {
         }
         spans.push(Span::raw(clean(&text[last..])));
 
-        let line = Line::from(spans);
+        let line = match &self.board {
+            Some(board) if self.mode != Mode::Query => {
+                Line::from(format!(" {}", clean(&board.title)).cyan().bold())
+            }
+            _ => Line::from(spans),
+        };
         let cursor = if self.mode == Mode::Query {
             6 + Span::raw(clean(&text[..self.cursor])).width()
         } else {
@@ -208,6 +236,13 @@ impl Browser {
         let content = self.sidebar.draw(frame, body, self.detail);
         let [left, right] = if self.detail {
             [Rect::default(), content]
+        } else if let Some(board) = &self.board
+            && !board.columns.is_empty()
+        {
+            if !content.is_empty() {
+                self.draw_board(frame, content, board);
+            }
+            [Rect::default(), Rect::default()]
         } else if content.width >= 92 {
             Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
                 .areas(content)
@@ -274,6 +309,9 @@ impl Browser {
         let hint = match self.mode {
             Mode::Browse if self.help => {
                 " ↑/k ↓/j Move   Home/End First/last   Enter Details   Esc Back   r Refresh   q Quit"
+            }
+            Mode::Browse if self.board.as_ref().is_some_and(|b| !b.columns.is_empty()) => {
+                " Tab Menu  ←→ Columns  ↑↓ Cards  Enter Details  / Find  r Refresh  q Quit"
             }
             Mode::Browse => {
                 " Tab Menu  [ Sidebar  Enter Details  / Find  Ctrl+F JQL  r Refresh  ? Help  q Quit"
@@ -379,6 +417,9 @@ impl Browser {
         if self.sidebar.focused {
             return self.sidebar.key(key.code);
         }
+        if self.board_key(key.code) {
+            return Action::Stay;
+        }
         let last = self.visible.len().saturating_sub(1);
         let i = self.selection.selected().unwrap_or_default();
         match key.code {
@@ -402,7 +443,7 @@ impl Browser {
                 self.filter_rows();
             }
             Esc => return Action::Quit,
-            Char('r') => return Action::Search(self.query.clone()),
+            Char('r') => return self.reload(),
             Char('f') if ctrl => {
                 self.mode = Mode::Query;
                 self.draft = self.query.clone();
@@ -415,7 +456,7 @@ impl Browser {
                 self.detail = false;
             }
             _ if self.visible.is_empty() => {}
-            Enter => self.detail = !self.detail,
+            Enter if self.selected().is_some() => self.detail = !self.detail,
             Up | Char('k') => self.selection.select(Some(i.saturating_sub(1))),
             Down | Char('j') => self.selection.select(Some((i + 1).min(last))),
             Home | Char('g') => self.selection.select(Some(0)),
@@ -432,6 +473,7 @@ enum Action {
     Reset,
     Load(NavRequest),
     Open(Target),
+    ReloadBoard(i64),
     Search(String),
     Validate,
 }
@@ -459,22 +501,28 @@ async fn until_input<T>(
     Ok(None)
 }
 
-pub struct Start {
+pub struct View {
     pub query: String,
     pub rows: Vec<Value>,
+    pub board: Option<Board>,
+}
+
+pub struct Start {
+    pub view: View,
     pub refresh_seconds: u32,
 }
 
 pub async fn browse<F: Future<Output = Result<Response>>>(
     start: Start,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
-    open: impl AsyncFn(Target) -> Result<(String, Vec<Value>)>,
+    open: impl AsyncFn(Target, bool) -> Result<View>,
     mut reset: Option<impl FnOnce() -> Result<()>>,
     mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
     mut validate: impl AsyncFnMut(String) -> Result<Validation>,
     lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
-    let mut browser = Browser::new(start.query, start.rows);
+    let mut browser = Browser::new(start.view.query, start.view.rows);
+    browser.board = start.view.board;
     browser.offer_reset = reset.is_some();
     let mut terminal = ratatui::try_init()?;
     let _screen = Screen {
@@ -522,7 +570,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             && browser.mode == Mode::Browse
             && !event::poll(interval.saturating_sub(last.elapsed()))?
         {
-            Action::Search(browser.query.clone())
+            browser.reload()
         } else {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => browser.key(key),
@@ -539,12 +587,19 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 browser.sidebar.loading = true;
                 navigation = Some((request.clone(), Box::pin(load(request))));
             }
-            Action::Open(target) => match open(target).await {
-                Ok((query, rows)) => {
+            Action::ReloadBoard(id) => {
+                match open(Target::Board(id), false).await {
+                    Ok(view) => browser.set_view(view),
+                    Err(_) => browser.search_failed = true,
+                }
+                last = Instant::now();
+            }
+            Action::Open(target) => match open(target, true).await {
+                Ok(view) => {
                     browser.sidebar.focused = false;
                     browser.offer_reset = false;
                     browser.filter.clear();
-                    browser.refresh(query, rows);
+                    browser.set_view(view);
                     last = Instant::now();
                 }
                 Err(_) => browser.sidebar.failed(),
@@ -569,6 +624,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                         if query != browser.query {
                             browser.offer_reset = false;
                         }
+                        browser.board = None;
                         browser.refresh(query, rows);
                     }
                     Err(_) => browser.search_failed = true,

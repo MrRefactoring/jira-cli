@@ -29,7 +29,11 @@ The browser requests up to 50 entries at a time for Cloud projects, Cloud filter
 | Saved queries | Named searches from `[issue.queries]` |
 | Jira filters | Visible filters on Cloud or a numeric filter ID on Data Center |
 | Projects | Issues in the selected project |
-| Boards | Issues matched by the board's saved filter. The browser restores the filter ID on restart. |
+| Boards | Kanban columns or the active sprint on a Scrum board |
+
+The board view uses Jira's column order and status mappings. Cards with an unknown status appear under **Unmapped**. Use ←/→ or `h`/`l` to change columns, ↑/↓ or `k`/`j` to select a card, and Enter to view details. These keys only change the selection. Counts reflect the loaded issues after local filtering. The default window is 100 issues.
+
+The browser remembers the board ID. On restart or refresh it reads the board configuration and checks for the current sprint again. For a saved board, `--print-jql` shows the saved base filter. The interactive view uses the board or sprint issue endpoint.
 
 Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL and Ctrl+U to clear it. Syntax diagnostics run locally.
 

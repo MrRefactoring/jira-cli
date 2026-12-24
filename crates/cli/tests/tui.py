@@ -70,7 +70,25 @@ class Jira(BaseHTTPRequestHandler):
             return self.reply([{"name": "Release", "id": "51"}])
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
-            return self.reply({"filter": {"id": "53"}})
+            return self.reply({"filter": {"id": "53"}, "name": "Delivery", "type": server.kind,
+                               "columnConfig": {"columns": [
+                                   {"name": "Ready", "statuses": [{"id": "1"}, {"id": "3"}]},
+                                   {"name": "Doing", "statuses": [{"id": "2"}]},
+                                   {"name": "Done", "statuses": []},
+                               ]}})
+        if url.path == "/rest/agile/1.0/board/7/sprint":
+            requests.append((url.path, None))
+            assert parse_qs(url.query)["state"] == ["active"]
+            return self.reply({"values": [{"id": server.sprint, "name": f"Week {server.sprint}",
+                                            "state": "active"}],
+                               "startAt": 0, "total": 1, "maxResults": 50, "isLast": True})
+        if url.path.endswith("/issue") and "/board/7/" in url.path:
+            requests.append((url.path, None))
+            issues = [{"id": str(i), "key": f"DEV-{i}", "self": "https://example.invalid",
+                       "fields": {"summary": summary, "status": {"id": str(i), "name": "Status"}}}
+                      for i, summary in enumerate(["Alpha", "Beta", "Gamma", "Delta"], 1)]
+            return self.reply({"issues": issues, "isLast": True, "startAt": 0,
+                               "maxResults": 100, "total": 4})
         if url.path == "/rest/api/2/project":
             requests.append((url.path, None))
             return self.reply([{"key": "SUP", "name": "Support"}])
@@ -308,6 +326,9 @@ def restoration(binary):
 
 
 def navigation(binary, deployment, width):
+    server.kind = "kanban" if deployment == "cloud" else "scrum"
+    server.sprint = 8
+    board_path = "/rest/software/1.0/board/7" if deployment == "cloud" else "/rest/agile/1.0/board/7"
     env = dict(HOME=home, JIRA_CONFIG_DIR=home, JIRA_NO_COMPLETION="1",
                JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment,
                TERM="xterm-256color")
@@ -359,9 +380,22 @@ def navigation(binary, deployment, width):
                     if index == 3 and deployment == "dc":
                         until(master, b"Filter ID")
                         os.write(master, b"52\r")
-                    until(master, b"Menu")
-                    assert requests[-1][1] == query, requests
+                    output = until(master, b"Menu")
+                    if index < 5:
+                        assert requests[-1][1] == query, requests
+                    else:
+                        suffix = "/issue" if server.kind == "kanban" else "/sprint/8/issue"
+                        assert requests[-1][0] == board_path + suffix, requests
+                        assert b"Alpha" in output and b"Beta" in output, output
+                        assert b"Ready" in output and b"Doing" in output, output
+                        if deployment == "cloud":
+                            assert b"Done" in output and b"Unmapped" in output, output
+                        os.write(master, b"l\r")
+                        until(master, b"Beta")
+                        os.write(master, b"\x1b")
+                        until(master, b"Doing")
                 os.write(master, b"q")
+                until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0
             finally:
                 if child.poll() is None:
@@ -371,6 +405,33 @@ def navigation(binary, deployment, width):
         os.close(slave)
     saved = subprocess.check_output([binary, "tui", "--print-jql"], cwd=home, env=env)
     assert saved.strip() == b"filter = 53", saved
+    server.kind = "scrum" if deployment == "cloud" else "kanban"
+    server.sprint = 9
+    requests.clear()
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (25, width))
+        with subprocess.Popen([binary, "tui"], env=env, cwd=home, stdin=slave, stdout=slave,
+                              stderr=slave) as child:
+            try:
+                output = until(master, b"Menu")
+                assert (b"Week 9" if deployment == "cloud" else b"Kanban") in output, output
+                suffix = "/sprint/9/issue" if deployment == "cloud" else "/issue"
+                assert requests[-1][0] == board_path + suffix, requests
+                if deployment == "cloud":
+                    server.sprint = 17
+                    os.write(master, b"r")
+                    until(master, b"17")
+                    assert requests[-1][0] == board_path + "/sprint/17/issue", requests
+                os.write(master, b"q")
+                until(master, b"\x1b[?1049l")
+                assert child.wait(timeout=5) == 0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 requests = []
@@ -384,6 +445,6 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     exercise(binaries / "jira", ["tui"], "cloud", "/rest/api/3/search/jql")
     exercise(binaries / "jrs", ["issue", "list", "--tui"], "dc", "/rest/api/2/search")
     restoration(binaries / "jira")
-    navigation(binaries / "jira", "cloud", 135)
+    navigation(binaries / "jira", "cloud", 150)
     navigation(binaries / "jrs", "dc", 70)
     server.shutdown()
