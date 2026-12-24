@@ -77,14 +77,15 @@ class Jira(BaseHTTPRequestHandler):
                                    {"name": "Done", "statuses": []},
                                ]}})
         if url.path == "/rest/agile/1.0/board/7/sprint":
-            requests.append((url.path, None))
-            params = parse_qs(url.query)
-            values = [{"id": sid, "name": f"Week {sid}", "state": "active"} for sid in server.sprints]
-            if "state" in params:
-                assert params["state"] == ["active"]
-            else:
-                values.extend([{"id": 31, "name": "Planning", "state": "future"},
-                               {"id": 10, "name": "Finished", "state": "closed"}])
+            state, = parse_qs(url.query)["state"]
+            requests.append((url.path, state))
+            values = {
+                "active": [{"id": sid, "name": f"Week {sid}", "state": state} for sid in server.sprints],
+                "future": [{"id": 31, "name": "Planning", "state": state}],
+                "closed": [{"id": 10, "name": "Finished", "state": state}],
+            }[state]
+            if server.deployment == "dc" and state == "future":
+                values[0].pop("state")
             return self.reply({"values": values, "startAt": 0, "total": len(values),
                                "maxResults": 50, "isLast": True})
         if url.path.endswith(("/issue", "/backlog")) and "/board/7/" in url.path:
@@ -331,6 +332,7 @@ def restoration(binary):
 
 
 def navigation(binary, deployment, width):
+    server.deployment = deployment
     server.kind = "kanban" if deployment == "cloud" else "scrum"
     server.sprints = [8]
     board_path = "/rest/software/1.0/board/7" if deployment == "cloud" else "/rest/agile/1.0/board/7"
@@ -468,9 +470,47 @@ def navigation(binary, deployment, width):
                 requests.clear()
                 os.write(master, b"\x1b[<0;46;3M")
                 output = until(master, b"\x1b[?25l")
-                assert b"Planning" in output and b"Finished" in output, output
-                assert requests == [("/rest/agile/1.0/board/7/configuration", None),
-                                    ("/rest/agile/1.0/board/7/sprint", None)], requests
+                assert b"Planning" in output and b"Finished" not in output, output
+                sprint_path = "/rest/agile/1.0/board/7/sprint"
+
+                def groups(expected):
+                    assert [state for path, state in requests if path == sprint_path] == expected, requests
+
+                def press(key):
+                    requests.clear()
+                    os.write(master, key)
+                    return until(master, b"\x1b[?25l")
+
+                groups(["active", "future"])
+                press(b"\r")
+                assert not requests
+                press(b"r")
+                groups(["future"])
+                press(b"\r")
+                groups(["active"])
+                press(b"j")
+                check_board(b"\r", [25], "/sprint/25/issue")
+                press(b"\x1b")
+                groups(["active", "future"])
+                press(b"j")
+                press(b"j")
+                check_board(b"\r", [25], "/sprint/31/issue")
+                check_board(b"r", [25], "/sprint/31/issue")
+                press(b"\x1b")
+                groups(["active", "future"])
+                press(b"j")
+                output = press(b"\r")
+                groups(["closed"])
+                assert b"Finished" in output, output
+                press(b"j")
+                check_board(b"\r", [25], "/sprint/10/issue")
+                press(b"\x1b")
+                groups(["active", "future", "closed"])
+                press(b"h")
+                press(b"\r")
+                assert not requests
+                press(b"r")
+                groups(["active", "future"])
                 check_board(b"1", [25], "/sprint/25/issue")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")

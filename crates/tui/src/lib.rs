@@ -1,7 +1,8 @@
 mod board;
-pub use board::{Board, BoardRequest, BoardTab};
+pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod completion;
 mod navigation;
+mod sprints;
 use completion::Hints;
 pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
 use jira::jql::parser::{TokenKind, parse};
@@ -113,7 +114,12 @@ impl Browser {
             .iter()
             .enumerate()
             .filter(|(_, r)| {
-                needle.is_empty()
+                (self
+                    .board
+                    .as_ref()
+                    .is_some_and(|b| b.tab == BoardTab::Sprints)
+                    && sprints::header(r).is_some())
+                    || needle.is_empty()
                     || ["key", "summary", "status", "assignee"]
                         .iter()
                         .any(|k| label(r, k).to_lowercase().contains(&needle))
@@ -149,7 +155,15 @@ impl Browser {
         }
     }
 
-    fn set_view(&mut self, view: View) {
+    fn set_view(&mut self, mut view: View) {
+        let returning = self.board.as_ref().and_then(|b| b.request.sprint_issues);
+        let sprints = view
+            .board
+            .as_ref()
+            .is_some_and(|b| b.tab == BoardTab::Sprints);
+        if sprints {
+            view.rows = sprints::group_rows(view.rows);
+        }
         if self.board.as_ref().map(|b| b.tab) != view.board.as_ref().map(|b| b.tab) {
             self.filter.clear();
             self.detail = false;
@@ -158,6 +172,16 @@ impl Browser {
         self.empty_column = 0;
         self.search_failed = false;
         self.refresh(view.query, view.rows);
+        if sprints && let Some(sid) = returning {
+            let key = format!("#{sid}");
+            if let Some(pos) = self
+                .visible
+                .iter()
+                .position(|&i| self.rows[i]["key"] == key)
+            {
+                self.selection.select(Some(pos));
+            }
+        }
         if self.selected().is_none() {
             self.detail = false;
         }
@@ -269,33 +293,33 @@ impl Browser {
             [content, Rect::default()]
         };
         if !left.is_empty() {
+            let groups = self.board.as_ref().filter(|b| b.tab == BoardTab::Sprints);
             let items = self.visible.iter().map(|&i| {
                 let r = &self.rows[i];
+                if let Some(board) = groups
+                    && let Some(g) = sprints::header(r)
+                {
+                    let arrow = if board.request.expanded[g] {
+                        "▾"
+                    } else {
+                        "▸"
+                    };
+                    return ListItem::new(format!(" {arrow} {}", SPRINT_GROUPS[g]).cyan().bold());
+                }
                 ListItem::new(Line::from(vec![
                     format!(" {:<12}", label(r, "key")).cyan(),
                     format!(" {:<14} ", label(r, "status")).yellow(),
                     label(r, "summary").into(),
                 ]))
             });
-            let kind = if self
-                .board
-                .as_ref()
-                .is_some_and(|b| b.tab == BoardTab::Sprints)
-            {
-                "Sprints"
+            let title = if groups.is_some() {
+                " Sprints ".to_owned()
             } else {
-                "Issues"
+                format!(" Issues  {} / {} ", self.visible.len(), self.rows.len())
             };
-            let block = Block::bordered().title(format!(
-                " {kind}  {} / {} ",
-                self.visible.len(),
-                self.rows.len()
-            ));
+            let block = Block::bordered().title(title);
             if self.visible.is_empty() {
-                frame.render_widget(
-                    Paragraph::new(format!(" No matching {}", kind.to_lowercase())).block(block),
-                    left,
-                );
+                frame.render_widget(Paragraph::new(" No matching issues").block(block), left);
             } else {
                 frame.render_stateful_widget(
                     List::new(items)
@@ -309,6 +333,11 @@ impl Browser {
         }
         if !right.is_empty()
             && let Some(row) = self.selected()
+            && !(self
+                .board
+                .as_ref()
+                .is_some_and(|b| b.tab == BoardTab::Sprints)
+                && sprints::header(row).is_some())
         {
             let mut lines = vec![Line::from(label(row, "summary").bold()), Line::default()];
             if let Some(fields) = row.as_object() {
@@ -340,6 +369,22 @@ impl Browser {
         let hint = match self.mode {
             Mode::Browse if self.help => {
                 " ↑/k ↓/j Move   Home/End First/last   Enter Details   Esc Back   r Refresh   q Quit"
+            }
+            Mode::Browse
+                if self
+                    .board
+                    .as_ref()
+                    .is_some_and(|b| b.tab == BoardTab::Sprints) =>
+            {
+                " Tab Menu  Enter Toggle / Open issues  ← Collapse  / Find  r Refresh  q Quit"
+            }
+            Mode::Browse
+                if self
+                    .board
+                    .as_ref()
+                    .is_some_and(|b| b.request.sprint_issues.is_some()) =>
+            {
+                " Tab Menu  Esc Sprints  Enter Details  / Find  r Refresh  q Quit"
             }
             Mode::Browse if self.board.as_ref().is_some_and(|b| b.sprints.len() > 1) => {
                 " Tab Menu  s/S Sprint  ←→ Columns  ↑↓ Cards  Enter Details  r Refresh  q Quit"
@@ -472,6 +517,9 @@ impl Browser {
                 ..board.request
             });
         }
+        if let Some(action) = self.sprint_key(key.code) {
+            return action;
+        }
         if self.board_key(key.code) {
             return Action::Stay;
         }
@@ -529,6 +577,7 @@ enum Action {
     Load(NavRequest),
     Open(Target),
     ReloadBoard(BoardRequest),
+    ExpandGroup(usize, BoardRequest),
     Search(String),
     Validate,
 }
@@ -666,6 +715,12 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             Action::Load(request) => {
                 browser.sidebar.loading = true;
                 navigation = Some((request.clone(), Box::pin(load(request))));
+            }
+            Action::ExpandGroup(group, request) => {
+                match open(Target::Board(request), false).await {
+                    Ok(view) => browser.replace_group(group, true, view.rows),
+                    Err(_) => browser.search_failed = true,
+                }
             }
             Action::ReloadBoard(request) => {
                 match open(Target::Board(request), false).await {

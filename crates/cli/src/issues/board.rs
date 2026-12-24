@@ -1,6 +1,6 @@
 use super::{Cli, Filters, Profile, Result, Search, fields, normalize};
 use jira::futures_util::{StreamExt, TryStreamExt};
-use jira_rs_cli_tui::{Board, BoardRequest, BoardTab, View};
+use jira_rs_cli_tui::{Board, BoardRequest, BoardTab, SPRINT_GROUPS, View};
 use std::collections::HashMap;
 
 pub(super) async fn load(
@@ -45,6 +45,10 @@ pub(super) async fn load(
         format!("{name} · Sprints")
     } else if tab == BoardTab::Backlog {
         format!("{name} · Backlog")
+    } else if let Some(sid) = request.sprint_issues {
+        sprint = Some(sid);
+        query.push_str(&format!(" AND sprint = {sid}"));
+        format!("{name} · Sprint #{sid}")
     } else if scrum {
         let active = if dc {
             server
@@ -139,35 +143,45 @@ pub(super) async fn load(
     );
     if tab == BoardTab::Sprints {
         let start = offset.try_into()?;
-        let mut stream = if dc {
-            server
-                .board()
-                .get_all_sprints(id)
-                .start_at(start)
-                .max_results(size)
-                .stream()
-                .map_ok(serde_json::to_value)
-                .boxed()
-        } else {
-            cloud
-                .board()
-                .get_all_sprints(id)
-                .start_at(start)
-                .max_results(size)
-                .stream()
-                .map_ok(serde_json::to_value)
-                .boxed()
-        };
-        while rows.len() < limit {
-            let Some(item) = stream.try_next().await? else {
-                break;
+        for (i, group) in SPRINT_GROUPS.iter().enumerate() {
+            if !request.expanded[i] {
+                continue;
+            }
+            let state = group.to_ascii_lowercase();
+            let stream = if dc {
+                server
+                    .board()
+                    .get_all_sprints(id)
+                    .state(state.as_str())
+                    .start_at(start)
+                    .max_results(size)
+                    .stream()
+                    .map_ok(serde_json::to_value)
+                    .boxed()
+            } else {
+                cloud
+                    .board()
+                    .get_all_sprints(id)
+                    .state(state.as_str())
+                    .start_at(start)
+                    .max_results(size)
+                    .stream()
+                    .map_ok(serde_json::to_value)
+                    .boxed()
             };
-            let mut row = item?;
-            let sid = row["id"].as_i64().ok_or("Sprint has no ID")?;
-            row["key"] = format!("#{sid}").into();
-            row["summary"] = row["name"].take();
-            row["status"] = row["state"].take();
-            rows.push(row);
+            let mut page = stream.take(limit);
+            while let Some(item) = page.try_next().await? {
+                let mut row = item?;
+                let sid = row["id"].as_i64().ok_or("Sprint has no ID")?;
+                row["key"] = format!("#{sid}").into();
+                row["summary"] = row["name"].take();
+                row["status"] = if row["state"].is_null() {
+                    state.clone().into()
+                } else {
+                    row["state"].take()
+                };
+                rows.push(row);
+            }
         }
         return Ok((
             filters,

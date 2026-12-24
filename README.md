@@ -38,9 +38,13 @@ Click a tab or press its number while the board has focus. Press Tab first if th
 | `1` | Board | Cards grouped by column |
 | `2` | List | The same issues in a table, with the current selection |
 | `3` | Backlog | Issues in the board's backlog |
-| `4` | Sprints | Sprint names, IDs and states on Scrum boards. Press Enter for details. |
+| `4` | Sprints | Active, future and closed sprints on Scrum boards. Press Enter on a sprint to open its issues. |
 
 Board and List share the loaded issues. Switching between them makes no Jira request. Refresh keeps the selected tab. Reopening the board uses the default view for its type.
+
+On the Sprints tab, **Active** and **Future** start expanded. **Closed** loads only when you expand it. Press Enter on a heading to toggle the group or use ← and → to collapse and expand it. Refresh updates only expanded groups. The issue window options apply separately to each group.
+
+Press Enter on a sprint to open its issues in List. Press Esc to return to the selected sprint. You can also switch to Board to see the same issues in columns.
 
 The board view uses Jira's column order and status mappings. Cards with an unknown status appear under **Unmapped**. Use ←/→ or `h`/`l` to change columns, ↑/↓ or `k`/`j` to select a card, and Enter to view details. These keys only change the selection. Counts reflect the loaded issues after local filtering. The default window is 100 issues.
 

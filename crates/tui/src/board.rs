@@ -22,11 +22,15 @@ impl BoardTab {
     }
 }
 
+pub const SPRINT_GROUPS: [&str; 3] = ["Active", "Future", "Closed"];
+
 #[derive(Clone, Copy)]
 pub struct BoardRequest {
     pub id: i64,
     pub tab: Option<BoardTab>,
     pub sprint: Option<i64>,
+    pub sprint_issues: Option<i64>,
+    pub expanded: [bool; 3],
 }
 
 impl BoardRequest {
@@ -35,6 +39,8 @@ impl BoardRequest {
             id,
             tab: None,
             sprint: None,
+            sprint_issues: None,
+            expanded: [true, true, false],
         }
     }
 }
@@ -121,6 +127,7 @@ impl Browser {
         }
         Action::ReloadBoard(BoardRequest {
             tab: Some(tab),
+            sprint_issues: None,
             ..board.request
         })
     }
