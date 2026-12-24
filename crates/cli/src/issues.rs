@@ -20,6 +20,8 @@ mod prompts;
 pub(crate) use prompts::choose;
 #[cfg(feature = "tui")]
 mod card_moves;
+#[cfg(feature = "tui")]
+mod issue_actions;
 mod queries;
 pub(crate) mod schema;
 mod search;

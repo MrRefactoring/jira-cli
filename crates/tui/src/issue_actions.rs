@@ -1,0 +1,350 @@
+use super::{Action, BoardTab, Browser, clean, label};
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    prelude::*,
+    widgets::{Block, Clear, List, ListState, Paragraph, Wrap},
+};
+use serde_json::Value;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum IssueAction {
+    View,
+    Edit,
+    Move,
+    Assign,
+    Comment,
+    CopyKey,
+    CopyLink,
+    Open,
+}
+use IssueAction::*;
+
+impl IssueAction {
+    fn title(self) -> &'static str {
+        match self {
+            View => "View issue",
+            Edit => "Edit issue",
+            Move => "Move / transition",
+            Assign => "Assign issue",
+            Comment => "Add comment",
+            CopyKey => "Copy key",
+            CopyLink => "Copy link",
+            Open => "Open in browser",
+        }
+    }
+
+    pub fn writes(self) -> bool {
+        matches!(self, Edit | Move | Assign | Comment)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct IssueForm {
+    pub original: Value,
+    pub text: String,
+    pub description: String,
+}
+
+#[derive(Clone)]
+pub struct IssueRequest {
+    pub action: IssueAction,
+    pub key: String,
+    pub id: String,
+    pub form: Option<IssueForm>,
+}
+
+pub enum IssueReply {
+    Message(&'static str),
+    Form(IssueForm),
+    Transitions(String, Vec<Value>),
+    Saved,
+    Blocked(&'static str),
+}
+
+pub(super) struct Menu {
+    commands: Vec<IssueAction>,
+    query: Option<String>,
+    index: usize,
+    offset: usize,
+    rect: Rect,
+    request: IssueRequest,
+    description: bool,
+    cursor: usize,
+    error: Option<&'static str>,
+    blocked: bool,
+}
+
+impl Browser {
+    pub(super) fn actions_for_row(&mut self, palette: bool) {
+        self.drag = None;
+        if self
+            .board
+            .as_ref()
+            .is_some_and(|b| b.tab == BoardTab::Sprints)
+        {
+            self.actions(palette);
+            return;
+        }
+        let Some(row) = self.selected() else {
+            return;
+        };
+        let key = label(row, "key");
+        if key.is_empty() {
+            return;
+        }
+        self.issue_menu = Some(Menu {
+            commands: [View, Edit, Move, Assign, Comment, CopyKey, CopyLink, Open]
+                .into_iter()
+                .filter(|a| !self.read_only || !a.writes())
+                .collect(),
+            query: palette.then(String::new),
+            index: 0,
+            offset: 0,
+            rect: Rect::default(),
+            request: IssueRequest {
+                key,
+                id: label(row, "id"),
+                action: View,
+                form: None,
+            },
+            description: false,
+            cursor: 0,
+            error: None,
+            blocked: false,
+        });
+    }
+
+    pub(super) fn issue_key(&mut self, key: KeyEvent) -> Action {
+        use KeyCode::*;
+        if key.code == Esc {
+            self.issue_menu = None;
+            return Action::Stay;
+        }
+        let menu = self.issue_menu.as_mut().unwrap();
+        if menu.request.form.is_some() {
+            return menu.edit(key);
+        }
+        match key.code {
+            Enter => {
+                let Some(command) = menu.choices().get(menu.index).copied() else {
+                    return Action::Stay;
+                };
+                menu.request.action = command;
+                if command == View {
+                    self.issue_menu = None;
+                    self.detail = true;
+                } else if command == Move
+                    && self.board.as_ref().is_some_and(|b| {
+                        !b.columns.is_empty() && b.card_statuses.contains_key(&menu.request.key)
+                    })
+                {
+                    self.issue_menu = None;
+                    return self.begin_move(Char('m'));
+                } else {
+                    return Action::Issue(Box::new(menu.request.clone()));
+                }
+            }
+            Up => menu.index = menu.index.saturating_sub(1),
+            Down => menu.index = (menu.index + 1).min(menu.choices().len().saturating_sub(1)),
+            Char(c) if menu.query.is_some() && !c.is_control() => {
+                menu.query.as_mut().unwrap().push(c);
+                menu.index = 0;
+            }
+            Backspace => {
+                if let Some(q) = &mut menu.query {
+                    q.pop();
+                    menu.index = 0;
+                }
+            }
+            _ => {}
+        }
+        Action::Stay
+    }
+
+    pub(super) fn issue_click(&mut self, pos: Position) -> Action {
+        let menu = self.issue_menu.as_mut().unwrap();
+        if menu.request.form.is_none() && menu.rect.contains(pos) {
+            let i = menu.offset + usize::from(pos.y - menu.rect.y);
+            if i < menu.choices().len() {
+                menu.index = i;
+                return self.issue_key(KeyCode::Enter.into());
+            }
+        }
+        Action::Stay
+    }
+}
+
+impl Menu {
+    fn choices(&self) -> Vec<IssueAction> {
+        let q = self.query.as_deref().unwrap_or("").to_lowercase();
+        self.commands
+            .iter()
+            .copied()
+            .filter(|c| c.title().to_lowercase().contains(&q))
+            .collect()
+    }
+
+    pub(super) fn start(&mut self, form: IssueForm) {
+        self.cursor = form.text.len();
+        self.request.form = Some(form);
+    }
+
+    pub(super) fn fail(&mut self, message: &'static str, blocked: bool) {
+        self.error = Some(message);
+        self.blocked = blocked;
+    }
+
+    fn edit(&mut self, key: KeyEvent) -> Action {
+        use KeyCode::*;
+        if self.blocked {
+            return Action::Stay;
+        }
+        self.error = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == Char('s') {
+            return Action::Issue(Box::new(self.request.clone()));
+        }
+        let form = self.request.form.as_mut().unwrap();
+        if matches!(key.code, Tab | BackTab) && self.request.action == Edit {
+            self.description = !self.description;
+            self.cursor = if self.description {
+                form.description.len()
+            } else {
+                form.text.len()
+            };
+            return Action::Stay;
+        }
+        let text = if self.description {
+            &mut form.description
+        } else {
+            &mut form.text
+        };
+        let at = self.cursor;
+        let previous = || text[..at].char_indices().next_back().map_or(0, |(i, _)| i);
+        match key.code {
+            Char('u') if ctrl => {
+                text.clear();
+                self.cursor = 0;
+            }
+            Char(c) if !ctrl && !c.is_control() => {
+                text.insert(at, c);
+                self.cursor += c.len_utf8();
+            }
+            Enter if self.description || self.request.action == Comment => {
+                text.insert(at, '\n');
+                self.cursor += 1;
+            }
+            Left => self.cursor = previous(),
+            Right => self.cursor += text[at..].chars().next().map_or(0, char::len_utf8),
+            Home => self.cursor = 0,
+            End => self.cursor = text.len(),
+            Backspace if at > 0 => {
+                self.cursor = previous();
+                text.remove(self.cursor);
+            }
+            Delete if at < text.len() => {
+                text.remove(at);
+            }
+            _ => {}
+        }
+        Action::Stay
+    }
+
+    pub(super) fn draw(&mut self, frame: &mut Frame, dc: bool) {
+        let area = frame.area();
+        let form = self.request.form.as_ref();
+        let w = area.width.min(if form.is_some() { 80 } else { 48 });
+        let h = area.height.min(if form.is_some() {
+            18
+        } else {
+            self.commands.len() as u16 + 4 + u16::from(self.query.is_some())
+        });
+        let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+        let title = if form.is_some() {
+            self.request.action.title()
+        } else if self.query.is_some() {
+            "Commands"
+        } else {
+            "Issue actions"
+        };
+        let block = Block::bordered().title(format!(" {title} · {} ", self.request.key));
+        let inner = block.inner(rect);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(block, rect);
+        let [body, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+        let hint = if let Some(form) = form {
+            let heading = match self.request.action {
+                Assign if dc => "Username or @me",
+                Assign => "Account ID or @me",
+                Edit if !self.description => "Summary · Tab for description",
+                Edit => "Description (Markdown) · Tab for summary",
+                _ => "Comment (Markdown)",
+            };
+            let mut text = if self.description {
+                form.description.clone()
+            } else {
+                form.text.clone()
+            };
+            text.insert(self.cursor, '▏');
+            let [header, content, error] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Fill(1),
+                Constraint::Length(2),
+            ])
+            .areas(body);
+            frame.render_widget(Paragraph::new(heading).cyan(), header);
+            let lines = text
+                .split('\n')
+                .map(|s| Line::from(clean(s)))
+                .collect::<Vec<_>>();
+            let width = usize::from(content.width.max(1));
+            let cursor_line = text[..self.cursor]
+                .split('\n')
+                .map(|s| Line::from(s).width() / width + 1)
+                .sum::<usize>();
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((cursor_line.saturating_sub(content.height.into()) as u16, 0)),
+                content,
+            );
+            frame.render_widget(
+                Paragraph::new(self.error.unwrap_or(""))
+                    .red()
+                    .wrap(Wrap { trim: false }),
+                error,
+            );
+            if self.blocked {
+                "Esc Close"
+            } else {
+                "Ctrl+S Save   Ctrl+U Clear   Esc Cancel"
+            }
+        } else {
+            let [search, list] = Layout::vertical([
+                Constraint::Length(u16::from(self.query.is_some())),
+                Constraint::Fill(1),
+            ])
+            .areas(body);
+            if let Some(q) = &self.query {
+                frame.render_widget(Paragraph::new(format!("Search: {q}▏")), search);
+            }
+            self.rect = list;
+            let choices = self.choices();
+            let mut state = ListState::default().with_selected(Some(self.index));
+            if choices.is_empty() {
+                frame.render_widget(Paragraph::new("No matching commands"), list);
+            } else {
+                frame.render_stateful_widget(
+                    List::new(choices.into_iter().map(IssueAction::title))
+                        .highlight_style(Style::new().reversed()),
+                    list,
+                    &mut state,
+                );
+            }
+            self.offset = state.offset();
+            self.error.unwrap_or("↑↓ Select   Enter Apply   Esc Back")
+        };
+        frame.render_widget(Paragraph::new(hint).yellow(), footer);
+    }
+}

@@ -164,12 +164,38 @@ impl Browser {
                 });
             }
         }
+        self.open_choices(board.card_statuses[&key].clone(), choices, target.is_some());
+    }
+
+    pub(super) fn show_statuses(&mut self, source: String, rows: Vec<Value>) {
+        let choices = rows
+            .into_iter()
+            .map(|row| Choice {
+                title: format!(
+                    "{} #{} → {}",
+                    label(&row, "name"),
+                    label(&row, "id"),
+                    label(&row["to"], "name")
+                ),
+                transition: Some(row),
+            })
+            .collect();
+        self.open_choices(source, choices, false);
+    }
+
+    fn open_choices(&mut self, source: String, choices: Vec<Choice>, direct: bool) {
+        if choices.is_empty() {
+            self.feedback = Some(" No transitions available.");
+            return;
+        }
+        let issue = self.selected().unwrap();
+        let key = label(issue, "key");
         let index = choices
             .iter()
             .position(|c| c.transition.is_some())
             .unwrap_or_default();
         let mut dialog = Dialog {
-            source: board.card_statuses[&key].clone(),
+            source,
             key,
             issue_id: label(issue, "id"),
             choices,
@@ -180,7 +206,7 @@ impl Browser {
             blocked: None,
             invalid: false,
         };
-        if target.is_some() && dialog.choices.len() == 1 {
+        if direct && dialog.choices.len() == 1 {
             dialog.select();
         }
         self.moves = Some(dialog);

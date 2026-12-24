@@ -46,11 +46,31 @@ On the Sprints tab, **Active** and **Future** start expanded. **Closed** loads o
 
 Press Enter on a sprint to open its issues in List. Press Esc to return to the selected sprint. You can also switch to Board to see the same issues in columns.
 
-### Sprint actions
+### Issue actions
+
+Select an issue on a board, in a list or in the backlog. Press `a` or right-click the issue to open its menu. Press Ctrl+P and type part of a command name to filter the same actions. Use ↑/↓ and Enter or click a command.
+
+| Command | Behavior |
+| --- | --- |
+| View issue | Show the loaded fields in the details view. |
+| Edit issue | Edit the summary and Markdown description. Use Tab to switch fields. |
+| Move / transition | Choose a destination column or, without board columns, a workflow transition. |
+| Assign issue | Enter a Cloud account ID, a Data Center username or `@me`. |
+| Add comment | Write a Markdown comment. Enter inserts a line break. |
+| Copy key / Copy link | Copy the issue key or its Jira URL to the system clipboard. |
+| Open in browser | Open the issue on the configured Jira site. |
+
+Use Ctrl+U to clear the current field, Ctrl+S to submit and Esc to cancel. The CLI checks for conflicting changes before editing or assigning an issue. If Jira has changed the same field, review the current value before retrying. If the result is unknown, check Jira before resubmitting. With `--read-only`, only viewing, copying and opening are available.
+
+Clipboard commands use `pbcopy` on macOS, `clip.exe` on Windows, `wl-copy` on Wayland or `xclip` on X11.
+
+### Kanban moves
 
 Drag a Kanban card with the left mouse button. Green arrows mark available columns and × marks unavailable ones. Hold the pointer at either edge of the board to scroll horizontally. Drop on an available column to review the transition. Esc cancels the drag. Dropping a card never submits a change by itself.
 
 On a Kanban board, select a card and press `m` to see destinations or Shift+←/→ to target the adjacent column. Unavailable columns are dimmed. If several transitions lead to a column, select one by name and ID. Press Enter to review it. A single adjacent transition opens directly for review. Fill in required text, number or option ID fields and use Tab to cycle through them. Press Ctrl+S to submit or Esc to cancel. Use Jira for unsupported fields. The CLI checks the issue status and transition again before submitting and refreshes the board on success.
+
+### Sprint actions
 
 On the Sprints tab, press `a` or right-click a row to open its actions. Press Ctrl+P to search the same commands. Select an action with the arrow keys and Enter, or click it. With `--read-only`, only navigation and refresh are available. Jira checks your permissions when you submit changes.
 

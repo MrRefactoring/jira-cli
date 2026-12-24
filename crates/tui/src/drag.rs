@@ -32,21 +32,7 @@ impl Browser {
         if self.read_only || self.mode != Mode::Browse || !self.kanban() {
             return;
         }
-        let Some(panel) = self.panels.iter().find(|p| p.area.contains(pos)) else {
-            return;
-        };
-        let inner = Block::bordered().inner(panel.area);
-        if !inner.contains(pos) {
-            return;
-        }
-        let y = usize::from(pos.y - inner.y);
-        if y % 3 == 2 || y / 3 * 3 + 3 > usize::from(inner.height) {
-            return;
-        }
-        let Some(index) = (0..self.visible.len())
-            .filter(|&i| self.column(i) == panel.column)
-            .nth(panel.offset + y / 3)
-        else {
+        let Some(index) = self.card_at(pos) else {
             return;
         };
         self.drag = Some(Drag {
@@ -56,6 +42,21 @@ impl Browser {
             index,
             next: Instant::now(),
         });
+    }
+
+    pub(super) fn card_at(&self, pos: Position) -> Option<usize> {
+        let panel = self.panels.iter().find(|p| p.area.contains(pos))?;
+        let inner = Block::bordered().inner(panel.area);
+        if !inner.contains(pos) {
+            return None;
+        }
+        let y = usize::from(pos.y - inner.y);
+        if y % 3 == 2 || y / 3 * 3 + 3 > usize::from(inner.height) {
+            return None;
+        }
+        (0..self.visible.len())
+            .filter(|&i| self.column(i) == panel.column)
+            .nth(panel.offset + y / 3)
     }
 
     fn edge_target(&self) -> Option<usize> {

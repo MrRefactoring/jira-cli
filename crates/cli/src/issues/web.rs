@@ -3,7 +3,7 @@ use jira_rs_cli_core::relative_url;
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
 
-fn launch(url: &str) -> Result<()> {
+pub(super) fn launch(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
     #[cfg(windows)]

@@ -26,8 +26,17 @@ class Jira(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_PUT(self):
+        path = urlsplit(self.path).path
+        assert path.endswith(("/issue/DEV-1", "/issue/DEV-1/assignee")), path
+        writes.append((path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+        self.reply({}, 204)
+
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path.endswith("/issue/DEV-1/comment"):
+            writes.append((url.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            return self.reply({"id": "123"}, 201)
         if url.path.endswith("/issue/DEV-1/transitions"):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append((url.path, payload))
@@ -94,7 +103,8 @@ class Jira(BaseHTTPRequestHandler):
             ]})
         if url.path.endswith("/issue/DEV-1"):
             requests.append((url.path, None))
-            return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source}}})
+            return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source},
+                               "summary": server.summary, "assignee": None, "description": None}})
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
             return self.reply({"filter": {"id": "53"}, "name": "Delivery", "type": server.kind,
@@ -244,7 +254,14 @@ def exercise(binary, command, deployment, path):
         with subprocess.Popen([binary, *command, "--project", "OPS"], env=env, cwd=home,
                               stdin=slave, stdout=slave, stderr=slave) as child:
             try:
-                until(master, b"Second")
+                first = until(master, b"\x1b[?25l")
+                assert b"Second" in first, first
+                os.write(master, b"\x1b[<2;30;5M")
+                output = until(master, b"\x1b[?25l")
+                output = re.sub(rb"\x1b\[\d+;\d+H", b" ", output)
+                assert "Issue actions · OPS-2".encode() in output, output
+                os.write(master, b"\x1b")
+                until(master, b"\x1b[?25l")
                 os.write(master, b"/missing\r")
                 until(master, b"No matching issues")
                 assert requests == [(path, 'project = "OPS"')], requests
@@ -465,9 +482,20 @@ def navigation(binary, deployment, width):
     saved = subprocess.check_output([binary, "tui", "--print-jql"], cwd=home, env=env)
     assert saved.strip() == b"filter = 53", saved
     server.kind = "kanban"
+    server.summary = "Alpha"
     server.single = False
     server.source = "1"
     endpoint = "/rest/api/" + ("3" if deployment == "cloud" else "2") + "/issue/DEV-1/transitions"
+    tools = Path(home, "tools")
+    tools.mkdir(exist_ok=True)
+    env["PATH"] = str(tools)
+    env["TEST_COPY"] = str(tools / "copied")
+    env["TEST_OPEN"] = str(tools / "opened")
+    for name in ("open", "xdg-open", "pbcopy", "xclip", "wl-copy"):
+        stub = tools / name
+        command = 'echo "$1" > "$TEST_OPEN"' if name.endswith("open") else '/bin/cat > "$TEST_COPY"'
+        stub.write_text("#!/bin/sh\n" + command + "\n")
+        stub.chmod(0o700)
     for extra in ([], ["--read-only"]):
         master, slave = pty.openpty()
         try:
@@ -486,6 +514,69 @@ def navigation(binary, deployment, width):
                 def mouse(button, x, y=5, release=False):
                     return f"\x1b[<{button};{x};{y}{'m' if release else 'M'}".encode()
 
+                def palette(name):
+                    move_key(b"\x10")
+                    for char in name:
+                        move_key(bytes([char]))
+                    return move_key(b"\r")
+
+                output = move_key(mouse(2, target))
+                assert b"DEV-2" in output and b"View" in output, output
+                assert (b"Assign" in output) == (not extra), output
+                move_key(b"\x1b")
+                palette(b"copy key")
+                assert Path(env["TEST_COPY"]).read_text() == "DEV-2"
+                move_key(b"h")
+                palette(b"copy link")
+                link = env["JIRA_HOST"] + "/browse/DEV-1"
+                assert Path(env["TEST_COPY"]).read_text() == link
+                palette(b"browser")
+                assert Path(env["TEST_OPEN"]).read_text().strip() == link
+                if extra:
+                    palette(b"comment")
+                    move_key(b"\x13")
+                    assert not writes and not requests
+                    move_key(b"\x1b")
+                else:
+                    issue_path = endpoint.removesuffix("/transitions")
+                    palette(b"edit")
+                    move_key(b"!")
+                    server.summary = "Changed"
+                    output = move_key(b"\x13")
+                    assert b"changed" in output and not writes, output
+                    move_key(b"\x1b")
+                    server.summary = "Alpha"
+                    palette(b"edit")
+                    move_key(b"!")
+                    move_key(b"\t")
+                    move_key(b"X")
+                    assert not writes
+                    output = move_key(b"\x13")
+                    assert len(writes) == 1 and writes[0][0] == issue_path, (writes, output)
+                    fields = writes.pop()[1]["fields"]
+                    assert fields["summary"] == "Alpha!"
+                    desc = fields["description"]
+                    assert (desc["content"][0]["content"][0]["text"] if deployment == "cloud" else desc.strip()) == "X", desc
+                    palette(b"assign")
+                    move_key(b"u")
+                    output = move_key(b"\x13")
+                    user = "accountId" if deployment == "cloud" else "name"
+                    assert writes == [(issue_path + "/assignee", {user: "u"})], (writes, output)
+                    writes.clear()
+                    palette(b"comment")
+                    move_key(b"Y")
+                    output = move_key(b"\x13")
+                    assert len(writes) == 1 and writes[0][0] == issue_path + "/comment", (writes, output)
+                    body = writes.pop()[1]["body"]
+                    assert (body["content"][0]["content"][0]["text"] if deployment == "cloud" else body.strip()) == "Y", body
+                    move_key(b"3")
+                    output = move_key(b"a")
+                    assert b"Assign" in output, output
+                    move_key(b"\x1b")
+                    output = palette(b"move")
+                    assert b"Begin" in output and b"Accept" in output, output
+                    move_key(b"\x1b")
+                    move_key(b"1")
                 down = mouse(0, source)
                 drag = mouse(32, target)
                 drop = mouse(0, target, release=True)
