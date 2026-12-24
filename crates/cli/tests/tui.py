@@ -65,6 +65,24 @@ class Jira(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     return
             return self.reply({"results": [{"value": v, "displayName": v} for v in ("In Progress", "In Review")]})
+        if url.path.endswith("/filter/favourite"):
+            requests.append((url.path, None))
+            return self.reply([{"name": "Release", "id": "51"}])
+        if url.path.endswith("/board/7/configuration"):
+            requests.append((url.path, None))
+            return self.reply({"filter": {"id": "53"}})
+        if url.path == "/rest/api/2/project":
+            requests.append((url.path, None))
+            return self.reply([{"key": "SUP", "name": "Support"}])
+        pages = {
+            "/rest/api/3/project/search": {"key": "SUP", "name": "Support"},
+            "/rest/api/3/filter/search": {"id": "52", "name": "Sprint"},
+            "/rest/agile/1.0/board": {"id": 7, "name": "Delivery"},
+        }
+        if url.path in pages:
+            requests.append((url.path, None))
+            return self.reply({"values": [pages[url.path]], "isLast": True, "startAt": 0,
+                               "maxResults": 50, "total": 1})
         if url.path.endswith("/filter/42"):
             requests.append((url.path, None))
             return self.reply({"errorMessages": ["Unavailable"]}, server.filter_error)
@@ -257,6 +275,49 @@ def restoration(binary):
         assert private not in data, private
 
 
+def navigation(binary, deployment, width):
+    env = dict(HOME=home, JIRA_CONFIG_DIR=home, JIRA_NO_COMPLETION="1",
+               JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment,
+               TERM="xterm-256color")
+    Path(home, "config.toml").write_text('[issue.queries]\nteam = \'project = "TEAM"\'\n')
+    requests.clear()
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (25, width))
+        with subprocess.Popen([binary, "tui", "--project", "OPS"], env=env, cwd=home,
+                              stdin=slave, stdout=slave, stderr=slave) as child:
+            try:
+                first = until(master, b"Second")
+                assert (b"Navigate" in first) == (width >= 104)
+                assert len(requests) == 1
+                for index, (label, query) in enumerate([
+                    (b"Assigned", "assignee = currentUser()"),
+                    (b"Release", "filter = 51"),
+                    (b"team", 'project = "TEAM"'),
+                    (b"Open by" if deployment == "dc" else b"Sprint", "filter = 52"),
+                    (b"Support", 'project = "SUP"'),
+                    (b"Delivery", "filter = 53"),
+                ]):
+                    os.write(master, b"\t" + (b"hhj" if index else b"") + b"\r")
+                    until(master, label)
+                    os.write(master, b"j\r")
+                    if index == 3 and deployment == "dc":
+                        until(master, b"Filter ID")
+                        os.write(master, b"52\r")
+                    until(master, b"Menu")
+                    assert requests[-1][1] == query, requests
+                os.write(master, b"q")
+                assert child.wait(timeout=5) == 0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+    saved = subprocess.check_output([binary, "tui", "--print-jql"], cwd=home, env=env)
+    assert saved.strip() == b"filter = 53", saved
+
+
 requests = []
 completions = []
 slow_started = threading.Event()
@@ -268,4 +329,6 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     exercise(binaries / "jira", ["tui"], "cloud", "/rest/api/3/search/jql")
     exercise(binaries / "jrs", ["issue", "list", "--tui"], "dc", "/rest/api/2/search")
     restoration(binaries / "jira")
+    navigation(binaries / "jira", "cloud", 135)
+    navigation(binaries / "jrs", "dc", 70)
     server.shutdown()

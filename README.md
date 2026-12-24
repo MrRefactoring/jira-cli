@@ -16,6 +16,17 @@ If Jira confirms that a restored filter is unavailable, the browser shows your a
 
 Both commands accept the same search filters. For example, `jira tui --project OPS --unresolved` opens unresolved issues in OPS. Append `--print-jql` to inspect the query without opening the browser.
 
+Press Tab to focus the sidebar, including on narrow terminals. Press `[` to hide or show it. Use ↑/↓ or `j`/`k` to move, Enter to toggle a section or open a selection, and ← or `h` to return to the section heading and collapse it. Tab or Esc returns to the issues. Each section loads on first expansion. Press `r` in the sidebar to reload the current section.
+
+| Section | Opens |
+| --- | --- |
+| My issues | All issues assigned to you or only unresolved ones |
+| Favorites | Your favorite Jira filters |
+| Saved queries | Named searches from `[issue.queries]` |
+| Jira filters | Visible filters on Cloud or a numeric filter ID on Data Center |
+| Projects | Issues in the selected project |
+| Boards | Issues matched by the board's saved filter. The browser restores the filter ID on restart. |
+
 Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL and Ctrl+U to clear it. Syntax diagnostics run locally.
 
 Suggestions appear as you type. Press Ctrl+Space to request them manually. Use ↑ and ↓ to select an item. Enter or Tab replaces the current token and closes the menu. With the menu closed, Enter runs the search. Esc dismisses the menu first, then cancels the edit.

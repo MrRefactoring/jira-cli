@@ -118,11 +118,22 @@ impl Search {
                 jira_rs_cli_core::screen::save(&p, &filters)?;
             }
             return jira_rs_cli_tui::browse(
-                jql,
-                rows,
-                refresh.unwrap_or(30),
+                jira_rs_cli_tui::Start {
+                    query: jql,
+                    rows,
+                    refresh_seconds: refresh.unwrap_or(30),
+                },
+                async |section| super::navigation::load(cli, &p, section).await,
+                async |target| {
+                    let (next, query) = super::navigation::resolve(cli, &p, target).await?;
+                    let rows = search(query.clone()).await?;
+                    if !cli.no_config {
+                        jira_rs_cli_core::screen::save(&p, &next)?;
+                    }
+                    Ok((query, rows))
+                },
                 unavailable.then_some(|| jira_rs_cli_core::screen::forget(&p, &filters)),
-                search,
+                &search,
                 async |query| validate(&p, query).await,
                 |request| super::suggestions::lookup(&p, request),
             )

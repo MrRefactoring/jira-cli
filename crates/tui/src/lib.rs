@@ -1,7 +1,9 @@
 mod completion;
+mod navigation;
 use completion::Hints;
 pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
 use jira::jql::parser::{TokenKind, parse};
+pub use navigation::{Entry, Section, Target};
 use ratatui::{
     crossterm::{
         ExecutableCommand,
@@ -41,6 +43,7 @@ struct Browser {
     notice: Option<Validation>,
     search_failed: bool,
     offer_reset: bool,
+    sidebar: navigation::Sidebar,
     mode: Mode,
     rows: Vec<Value>,
     visible: Vec<usize>,
@@ -70,6 +73,7 @@ impl Browser {
             notice: None,
             search_failed: false,
             offer_reset: false,
+            sidebar: navigation::Sidebar::default(),
             mode: Mode::Browse,
             rows,
             visible: vec![],
@@ -201,12 +205,14 @@ impl Browser {
             None => info.yellow(),
         };
         frame.render_widget(Paragraph::new(message), second);
+        let content = self.sidebar.draw(frame, body, self.detail);
         let [left, right] = if self.detail {
-            [Rect::default(), body]
-        } else if body.width >= 92 {
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(body)
+            [Rect::default(), content]
+        } else if content.width >= 92 {
+            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                .areas(content)
         } else {
-            [body, Rect::default()]
+            [content, Rect::default()]
         };
         if !left.is_empty() {
             let items = self.visible.iter().map(|&i| {
@@ -261,12 +267,16 @@ impl Browser {
             );
         }
         self.hints.draw(frame, body, (cursor - scroll) as u16);
+        if self.sidebar.focused {
+            frame.render_widget(Paragraph::new(self.sidebar.hint()).reversed(), footer);
+            return;
+        }
         let hint = match self.mode {
             Mode::Browse if self.help => {
                 " ↑/k ↓/j Move   Home/End First/last   Enter Details   Esc Back   r Refresh   q Quit"
             }
             Mode::Browse => {
-                " ↑↓ Move  Enter Details  / Find  Ctrl+F JQL  r Refresh  ? Help  q Quit"
+                " Tab Menu  [ Sidebar  Enter Details  / Find  Ctrl+F JQL  r Refresh  ? Help  q Quit"
             }
             Mode::Query if self.hints.open() => {
                 " ↑↓ Select  Enter/Tab Insert  Esc Dismiss  F5 Validate"
@@ -366,6 +376,9 @@ impl Browser {
         if self.mode != Mode::Browse {
             return self.edit(key);
         }
+        if self.sidebar.focused {
+            return self.sidebar.key(key.code);
+        }
         let last = self.visible.len().saturating_sub(1);
         let i = self.selection.selected().unwrap_or_default();
         match key.code {
@@ -375,6 +388,12 @@ impl Browser {
                 return Action::Reset;
             }
             Esc if self.offer_reset => self.offer_reset = false,
+            Tab | BackTab | Left | Char('h') => {
+                self.sidebar.focused = true;
+                self.sidebar.hidden = false;
+                self.detail = false;
+            }
+            Char('[') => self.sidebar.hidden = !self.sidebar.hidden,
             Char('?') => self.help = !self.help,
             Esc if self.help => self.help = false,
             Esc if self.detail => self.detail = false,
@@ -411,6 +430,8 @@ enum Action {
     Stay,
     Quit,
     Reset,
+    Load(Section),
+    Open(Target),
     Search(String),
     Validate,
 }
@@ -427,16 +448,22 @@ impl Drop for Screen {
     }
 }
 
+pub struct Start {
+    pub query: String,
+    pub rows: Vec<Value>,
+    pub refresh_seconds: u32,
+}
+
 pub async fn browse<F: Future<Output = Result<Response>>>(
-    query: String,
-    rows: Vec<Value>,
-    refresh_seconds: u32,
+    start: Start,
+    load: impl AsyncFn(Section) -> Result<Vec<Entry>>,
+    open: impl AsyncFn(Target) -> Result<(String, Vec<Value>)>,
     mut reset: Option<impl FnOnce() -> Result<()>>,
     mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
     mut validate: impl AsyncFnMut(String) -> Result<Validation>,
     lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
-    let mut browser = Browser::new(query, rows);
+    let mut browser = Browser::new(start.query, start.rows);
     browser.offer_reset = reset.is_some();
     let mut terminal = ratatui::try_init()?;
     let _screen = Screen {
@@ -446,7 +473,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             ))
             .is_ok(),
     };
-    let interval = Duration::from_secs(u64::from(refresh_seconds));
+    let interval = Duration::from_secs(u64::from(start.refresh_seconds));
     let mut last = Instant::now();
     let mut pending = None;
     'screen: loop {
@@ -490,6 +517,19 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         match action {
             Action::Stay => {}
             Action::Quit => return Ok(()),
+            Action::Load(section) => {
+                browser.sidebar.loaded(section, load(section).await.ok());
+            }
+            Action::Open(target) => match open(target).await {
+                Ok((query, rows)) => {
+                    browser.sidebar.focused = false;
+                    browser.offer_reset = false;
+                    browser.filter.clear();
+                    browser.refresh(query, rows);
+                    last = Instant::now();
+                }
+                Err(_) => browser.sidebar.failed(),
+            },
             Action::Reset => {
                 if let Some(forget) = reset.take() {
                     forget()?;

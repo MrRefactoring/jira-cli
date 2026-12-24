@@ -11,6 +11,8 @@ mod edit_plan;
 mod editor;
 mod metadata;
 mod movement;
+#[cfg(feature = "tui")]
+mod navigation;
 mod planned;
 mod prompts;
 pub(crate) use prompts::choose;
