@@ -15,27 +15,41 @@ impl Search {
             );
         }
         let (p, offline) = crate::request_profile(cli, self.print_jql)?;
+        let mut filters = self.filters.clone();
         #[cfg(feature = "tui")]
         let home = matches!(cli.cmd, crate::Cmd::Tui(_))
-            && self.query.is_none()
-            && self.filter.is_none()
+            && filters == super::Filters::default()
             && self.jql.is_none()
-            && self.text.is_none()
-            && self.project.is_none()
-            && self.assignee.is_none()
-            && self.status.is_none()
-            && self.kind.is_none()
-            && self.priority.is_none()
-            && self.label.is_none()
-            && !self.unresolved;
+            && self.text.is_none();
         #[cfg(not(feature = "tui"))]
         let home = false;
-        let jql = if home {
-            self.query(None, None)?
+        #[cfg(feature = "tui")]
+        if home && !cli.no_config {
+            filters = jira_rs_cli_core::screen::load(&p).unwrap_or_default();
+        }
+        let source = filters.source(cli, &p, offline).await;
+        let source = if home {
+            match source {
+                Ok(value) => value,
+                Err(_) => {
+                    filters = super::Filters::default();
+                    None
+                }
+            }
         } else {
-            let source = self.source(cli, &p, offline).await?;
-            self.query(p.default_project.as_ref(), source.as_ref())?
+            source?
+                .or_else(|| self.jql.clone())
+                .or_else(|| cli.project.issue.jql.clone())
         };
+        if !home && source.is_none() && filters.project.is_none() {
+            filters.project.clone_from(&p.default_project);
+        }
+        #[cfg(feature = "tui")]
+        let mut remember = !home
+            && !cli.no_config
+            && self.text.is_none()
+            && (source.is_none() || filters.query.is_some() || filters.filter.is_some());
+        let jql = filters.query(self.text.as_ref(), source.as_ref())?;
         if list.is_some_and(|args| args.open) {
             return web::search(cli, &p, &jql);
         }
@@ -83,6 +97,9 @@ impl Search {
                     Ok(())
                 })
                 .await?;
+                if std::mem::take(&mut remember) {
+                    jira_rs_cli_core::screen::save(&p, &filters)?;
+                }
                 Ok(rows)
             },
             async |query| validate(&p, query).await,

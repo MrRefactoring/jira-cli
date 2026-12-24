@@ -1,11 +1,11 @@
-use super::{Cli, Profile, Result, Search, prompts};
+use super::{Cli, Filters, Profile, Result, prompts};
 use jira::futures_util::TryStreamExt;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-impl Search {
+impl Filters {
     pub(super) async fn source(
-        &self,
+        &mut self,
         cli: &Cli,
         p: &Profile,
         offline: bool,
@@ -21,9 +21,10 @@ impl Search {
         }
         if let Some(filter) = &self.filter {
             let id = filter_id(cli, p, offline, filter.trim()).await?;
+            self.filter = Some(id.to_string());
             return Ok(Some(format!("filter = {id}")));
         }
-        Ok(self.jql.clone().or_else(|| issue.jql.clone()))
+        Ok(None)
     }
 }
 

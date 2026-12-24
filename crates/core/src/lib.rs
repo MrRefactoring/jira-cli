@@ -1,6 +1,7 @@
 mod credentials;
 pub mod plans;
 pub mod project;
+pub mod screen;
 use jira::{Auth, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

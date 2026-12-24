@@ -176,6 +176,54 @@ def exercise(binary, command, deployment, path):
         os.close(slave)
 
 
+def restoration(binary):
+    host = f"http://127.0.0.1:{server.server_port}"
+    env = dict(HOME=home, JIRA_CONFIG_DIR=home, JIRA_NO_COMPLETION="1",
+               JIRA_HOST=host, JIRA_TYPE="cloud", TERM="xterm-256color")
+    mine = "assignee = currentUser()"
+
+    def run(expected, *args, profile=None):
+        requests.clear()
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (25, 115))
+            settings = dict(env, JIRA_PROFILE=profile) if profile else env
+            with subprocess.Popen([binary, "tui", *args], env=settings, cwd=home,
+                                  stdin=slave, stdout=slave, stderr=slave) as child:
+                try:
+                    until(master, b"Second")
+                    os.write(master, b"q")
+                    assert child.wait(timeout=5) == 0
+                    assert requests == [("/rest/api/3/search/jql", expected)], requests
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    run('project = "OPS"')
+    run('summary ~ "private-jql"', "--jql", 'summary ~ "private-jql"')
+    run('project = "NEW" AND text ~ "private-text"', "private-text", "--project", "NEW")
+    run(mine, "--no-config")
+    run('project = "OPS"')
+    run('(filter = 42) AND status = "Open"', "--filter", "042", "--status", "Open")
+    run('(filter = 42) AND status = "Open"')
+    config = Path(home, "config.toml")
+    profiles = "".join(f'[profiles.{name}]\nhost = "{host}"\ntype = "cloud"\n' for name in ("work", "other"))
+    config.write_text(profiles + '[issue.queries]\nteam = \'project = "PRIVATE"\'\n')
+    run(mine, profile="work")
+    run('project = "PRIVATE"', "--query", "team", profile="work")
+    config.write_text(profiles + '[issue.queries]\nteam = \'project = "CHANGED"\'\n')
+    run('project = "CHANGED"', profile="work")
+    run(mine, profile="other")
+    config.write_text(profiles)
+    run(mine, profile="work")
+    data = Path(home, "state.db").read_bytes()
+    for private in (b"private-text", b"private-jql", b"PRIVATE", b"CHANGED", b"missing", b'project = "QA"'):
+        assert private not in data, private
+
+
 requests = []
 completions = []
 slow_started = threading.Event()
@@ -185,4 +233,5 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     binaries = Path(sys.argv[1]).resolve()
     exercise(binaries / "jira", ["tui"], "cloud", "/rest/api/3/search/jql")
     exercise(binaries / "jrs", ["issue", "list", "--tui"], "dc", "/rest/api/2/search")
+    restoration(binaries / "jira")
     server.shutdown()

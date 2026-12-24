@@ -218,6 +218,21 @@ pub struct List {
 #[derive(Args)]
 pub struct Search {
     text: Option<String>,
+    #[arg(long, short = 'q')]
+    jql: Option<String>,
+    #[command(flatten)]
+    filters: Filters,
+    #[arg(long)]
+    pub print_jql: bool,
+    #[command(flatten)]
+    selection: fields::Selection,
+    #[command(flatten)]
+    window: crate::pagination::Window,
+}
+
+#[derive(Args, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Filters {
     #[arg(long, help = "Use a local JQL query from [issue.queries]", conflicts_with_all = ["jql", "filter"])]
     query: Option<String>,
     #[arg(
@@ -226,8 +241,6 @@ pub struct Search {
         conflicts_with = "jql"
     )]
     filter: Option<String>,
-    #[arg(long, short = 'q')]
-    jql: Option<String>,
     #[arg(long)]
     project: Option<String>,
     #[arg(long)]
@@ -242,23 +255,13 @@ pub struct Search {
     label: Option<String>,
     #[arg(long)]
     unresolved: bool,
-    #[arg(long)]
-    pub print_jql: bool,
-    #[command(flatten)]
-    selection: fields::Selection,
-    #[command(flatten)]
-    window: crate::pagination::Window,
 }
 
-impl Search {
-    fn query(&self, default: Option<&String>, jql: Option<&String>) -> Result<String> {
+impl Filters {
+    fn query(&self, text: Option<&String>, jql: Option<&String>) -> Result<String> {
         let mut clauses = Vec::new();
-        let project = self
-            .project
-            .as_ref()
-            .or_else(|| if jql.is_none() { default } else { None });
         for (name, value) in [
-            ("project", project),
+            ("project", self.project.as_ref()),
             ("status", self.status.as_ref()),
             ("issuetype", self.kind.as_ref()),
             ("priority", self.priority.as_ref()),
@@ -279,7 +282,7 @@ impl Search {
         if self.unresolved {
             clauses.push(field("resolution").is_empty().to_string())
         }
-        if let Some(text) = &self.text {
+        if let Some(text) = text {
             clauses.push(field("text").contains(text).to_string())
         }
         if let Some(raw) = jql {

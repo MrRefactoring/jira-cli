@@ -11,31 +11,37 @@ pub struct Plan {
     pub task: Option<String>,
 }
 
+pub(crate) fn open_state() -> Result<Connection> {
+    let path = config_path()?.with_file_name("state.db");
+    let dir = path.parent().ok_or("Missing state directory")?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    let db = Connection::open(path)?;
+    db.execute_batch("PRAGMA secure_delete=ON;")?;
+    Ok(db)
+}
+
 impl Plans {
     pub fn open() -> Result<Self> {
-        let path = config_path()?.with_file_name("state.db");
-        let dir = path.parent().ok_or("Missing state directory")?;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .mode(0o600)
-                .open(&path)?;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        let db = Self(Connection::open(path)?);
-        db.0.execute_batch("PRAGMA secure_delete=ON;
+        let db = Self(open_state()?);
+        db.0.execute_batch("
             CREATE TABLE IF NOT EXISTS plans(
                 id TEXT PRIMARY KEY, scope TEXT NOT NULL, operation TEXT NOT NULL,
                 ids TEXT NOT NULL, changes TEXT, done INTEGER NOT NULL DEFAULT 0,

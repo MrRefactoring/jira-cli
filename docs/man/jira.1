@@ -143,7 +143,14 @@ Preview writes with
 and confirm with
 .Fl Fl yes .
 .It Cm tui
-Browse assigned issues in an interactive terminal.
+Browse assigned issues on first use, then
+restore the last saved search for the site and profile.
+Explicit search filters take precedence.
+The browser saves structured filters, local query names and Jira filter IDs.
+Free text and raw JQL leave the saved search unchanged.
+Use
+.Fl Fl no-config
+to skip restoration and saving.
 Use
 .Cm issue list Fl Fl tui
 to keep the configured list defaults.

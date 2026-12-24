@@ -8,7 +8,11 @@ This project is in development. No packages have been released. The current `jir
 
 ## Interactive issue browser
 
-Run `jira tui` to see your assigned issues or `jira issue list --tui` to use your list defaults. Both commands accept the same search filters. For example, `jira tui --project OPS --unresolved` opens unresolved issues in OPS. Append `--print-jql` to inspect the query without opening the browser.
+On first launch, `jira tui` shows your assigned issues. Later launches restore the last saved search for the current site and profile. Explicit search filters take precedence. Run `jira issue list --tui` to use your list defaults.
+
+The browser saves structured filters, Jira filter IDs and local query names in `state.db` after a successful search. It resolves local names again on startup. Free text and raw JQL leave the previous saved search intact. Use `--no-config` to skip reading and writing this state.
+
+Both commands accept the same search filters. For example, `jira tui --project OPS --unresolved` opens unresolved issues in OPS. Append `--print-jql` to inspect the query without opening the browser.
 
 Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL and Ctrl+U to clear it. Syntax diagnostics run locally.
 
