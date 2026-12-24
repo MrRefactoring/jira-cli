@@ -1,6 +1,12 @@
 use jira::jql::parser::{TokenKind, parse};
 use ratatui::{
-    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    crossterm::{
+        ExecutableCommand,
+        event::{
+            self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+            PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        },
+    },
     prelude::*,
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
@@ -16,12 +22,20 @@ enum Mode {
     Query,
 }
 
+pub enum Validation {
+    Valid,
+    Warning(String),
+    Invalid(String),
+    Failed,
+}
+
 struct Browser {
     query: String,
     filter: String,
     draft: String,
     cursor: usize,
-    failed: bool,
+    notice: Option<Validation>,
+    search_failed: bool,
     mode: Mode,
     rows: Vec<Value>,
     visible: Vec<usize>,
@@ -47,7 +61,8 @@ impl Browser {
             filter: String::new(),
             draft: String::new(),
             cursor: 0,
-            failed: false,
+            notice: None,
+            search_failed: false,
             mode: Mode::Browse,
             rows,
             visible: vec![],
@@ -167,14 +182,15 @@ impl Browser {
         };
         let [first, second] = Layout::vertical([Constraint::Length(1); 2]).areas(header);
         frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), first);
-        if self.failed {
-            frame.render_widget(
-                Paragraph::new(" Search failed. Previous results retained.").red(),
-                second,
-            );
-        } else {
-            frame.render_widget(Paragraph::new(info).yellow(), second);
-        }
+        let message = match &self.notice {
+            Some(Validation::Valid) => " JQL valid".green(),
+            Some(Validation::Warning(text)) => format!(" Jira warning: {}", clean(text)).yellow(),
+            Some(Validation::Invalid(text)) => format!(" Invalid JQL: {}", clean(text)).red(),
+            Some(Validation::Failed) => " Could not validate JQL with Jira".red(),
+            None if self.search_failed => " Search failed. Previous results retained.".red(),
+            None => info.yellow(),
+        };
+        frame.render_widget(Paragraph::new(message), second);
         let [left, right] = if self.detail {
             [Rect::default(), body]
         } else if body.width >= 92 {
@@ -241,7 +257,8 @@ impl Browser {
             Mode::Browse => {
                 " ↑↓ Move  Enter Details  / Find  Ctrl+F JQL  r Refresh  ? Help  q Quit"
             }
-            _ => " Enter Apply  Ctrl+U Clear  Esc Cancel",
+            Mode::Query => " F5 / Ctrl+Enter Validate  Enter Search  Ctrl+U Clear  Esc Cancel",
+            Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
     }
@@ -252,10 +269,18 @@ impl Browser {
         if ctrl && key.code == Char('c') {
             return Action::Quit;
         }
-        self.failed = false;
+        self.search_failed = false;
+        self.notice = None;
         if self.mode != Mode::Browse {
             match key.code {
                 Esc => self.mode = Mode::Browse,
+                F(5) | Enter if self.mode == Mode::Query && (key.code == F(5) || ctrl) => {
+                    return if self.draft.trim().is_empty() {
+                        Action::Stay
+                    } else {
+                        Action::Validate
+                    };
+                }
                 Enter if self.mode == Mode::Query => {
                     if !self.draft.trim().is_empty() {
                         return Action::Search(self.draft.clone());
@@ -339,11 +364,17 @@ enum Action {
     Stay,
     Quit,
     Search(String),
+    Validate,
 }
 
-struct Screen;
+struct Screen {
+    enhanced: bool,
+}
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.enhanced {
+            let _ = std::io::stdout().execute(PopKeyboardEnhancementFlags);
+        }
         ratatui::restore();
     }
 }
@@ -352,11 +383,18 @@ pub async fn browse(
     query: String,
     refresh_seconds: u32,
     mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
+    mut validate: impl AsyncFnMut(String) -> Result<Validation>,
 ) -> Result<()> {
     let rows = search(query.clone()).await?;
     let mut browser = Browser::new(query, rows);
     let mut terminal = ratatui::try_init()?;
-    let _screen = Screen;
+    let _screen = Screen {
+        enhanced: std::io::stdout()
+            .execute(PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+            ))
+            .is_ok(),
+    };
     let interval = Duration::from_secs(u64::from(refresh_seconds));
     let mut last = Instant::now();
     loop {
@@ -375,14 +413,21 @@ pub async fn browse(
         match action {
             Action::Stay => {}
             Action::Quit => return Ok(()),
+            Action::Validate => {
+                browser.notice = Some(
+                    validate(browser.draft.clone())
+                        .await
+                        .unwrap_or(Validation::Failed),
+                );
+            }
             Action::Search(query) => {
                 match search(query.clone()).await {
                     Ok(rows) => {
                         browser.mode = Mode::Browse;
-                        browser.failed = false;
+                        browser.search_failed = false;
                         browser.refresh(query, rows);
                     }
-                    Err(_) => browser.failed = true,
+                    Err(_) => browser.search_failed = true,
                 }
                 last = Instant::now();
             }

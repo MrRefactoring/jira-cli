@@ -1,3 +1,4 @@
+import json
 import os
 import pty
 import select
@@ -10,28 +11,59 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-import json
 
 
 class Jira(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def reply(self, payload, status=200):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        assert url.path == "/rest/api/3/jql/parse"
+        assert parse_qs(url.query) == {"validation": ["strict"]}
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        query, = payload["queries"]
+        requests.append(("validate", query))
+        if "FAIL" in query:
+            return self.reply({"queries": []})
+        parsed = {"query": query, "structure": {}}
+        if "BAD" in query:
+            parsed = {"query": query, "errors": ["UnknownProject"]}
+        if "WARN" in query:
+            parsed["warnings"] = ["ArchivedProject"]
+        self.reply({"queries": [parsed]})
+
     def do_GET(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query)["jql"][0]
+        params = parse_qs(url.query)
+        if "validateQuery" in params:
+            assert url.path == "/rest/api/2/search"
+            assert params == {"jql": [query], "validateQuery": ["true"], "fields": ["key"], "maxResults": ["0"]}
+            requests.append(("validate", query))
+            if "FAIL" in query:
+                return self.reply({"errorMessages": ["Forbidden"]}, 403)
+            if "BAD" in query:
+                self.reply({"errorMessages": ["UnknownProject"]}, 400)
+            else:
+                warnings = ["ArchivedProject"] if "WARN" in query else []
+                self.reply({"issues": [], "total": 0, "warningMessages": warnings})
+            return
         requests.append((url.path, query))
         issues = [{"key": "OPS-1", "fields": {"summary": "First"}},
                   {"key": "OPS-2", "fields": {"summary": "Second"}}]
         if "QA" in query:
             issues = [{"key": "QA-3", "fields": {"summary": "Updated"}}]
-        body = json.dumps({"issues": issues, "isLast": True, "startAt": 0,
-                           "maxResults": 100, "total": len(issues)}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self.reply({"issues": issues, "isLast": True, "startAt": 0,
+                    "maxResults": 100, "total": len(issues)})
 
 
 def until(fd, expected):
@@ -59,9 +91,21 @@ def exercise(binary, command, deployment, path):
                 os.write(master, b"/missing\r")
                 until(master, b"No matching issues")
                 assert requests == [(path, 'project = "OPS"')], requests
-                os.write(master, b'\x06\x15project = "QA"\r')
+                os.write(master, b'\x06\x15project = "BAD"\x1b[15~')
+                until(master, b"UnknownProject")
+                os.write(master, b'\x15project = "WARN"\x1b[15~')
+                until(master, b"ArchivedProject")
+                os.write(master, b'\x15project = "FAIL"\x1b[15~')
+                until(master, b"Could not validate")
+                os.write(master, b'\x15project = "QA"\x1b[13;5u')
+                until(master, b"JQL valid")
+                expected = [(path, 'project = "OPS"'), ("validate", 'project = "BAD"'),
+                            ("validate", 'project = "WARN"'), ("validate", 'project = "FAIL"'),
+                            ("validate", 'project = "QA"')]
+                assert requests == expected, requests
+                os.write(master, b"\r")
                 until(master, b"Updated")
-                assert requests == [(path, 'project = "OPS"'), (path, 'project = "QA"')], requests
+                assert requests == expected + [(path, 'project = "QA"')], requests
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0

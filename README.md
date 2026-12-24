@@ -10,7 +10,11 @@ This project is in development. No packages have been released. The current `jir
 
 Run `jira tui` to see your assigned issues or `jira issue list --tui` to use your list defaults. Both commands accept the same search filters. For example, `jira tui --project OPS --unresolved` opens unresolved issues in OPS. Append `--print-jql` to inspect the query without opening the browser.
 
-Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL, Ctrl+U to clear it and Enter to search Jira. Esc cancels an edit. Syntax diagnostics run locally. Use `r` to refresh. The browser holds the requested window in memory, so prefer a bounded `--limit` for large projects.
+Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL, Ctrl+U to clear it and Enter to search Jira. Esc cancels an edit. Syntax diagnostics run locally.
+
+Press F5 to send the draft to Jira for validation without replacing the current results. Ctrl+Enter also works when the terminal distinguishes it from Enter. Use F5 if you are unsure. Cloud uses strict JQL parsing. Data Center uses a search with `validateQuery=true` and `maxResults=0`. After validation the editor stays open. Press Enter to run the search.
+
+Use `r` to refresh. The browser holds the requested window in memory, so prefer a bounded `--limit` for large projects.
 
 The browser refreshes every 30 seconds outside edit mode. Set `refresh_seconds` under `[tui]` in the user config to change the interval or use `0` to disable automatic refresh. Build with `cargo build -p jira-rs-cli --release --locked --bins --no-default-features` to omit the browser and parser.
 

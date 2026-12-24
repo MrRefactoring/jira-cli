@@ -73,15 +73,20 @@ impl Search {
                 .and_then(|tui| tui.refresh_seconds)
         };
         #[cfg(feature = "tui")]
-        return jira_rs_cli_tui::browse(jql, refresh.unwrap_or(30), async |query| {
-            let mut rows = Vec::new();
-            self.fetch(cli, &p, &selected, query, |row| {
-                rows.push(normalize(row, true, cli));
-                Ok(())
-            })
-            .await?;
-            Ok(rows)
-        })
+        return jira_rs_cli_tui::browse(
+            jql,
+            refresh.unwrap_or(30),
+            async |query| {
+                let mut rows = Vec::new();
+                self.fetch(cli, &p, &selected, query, |row| {
+                    rows.push(normalize(row, true, cli));
+                    Ok(())
+                })
+                .await?;
+                Ok(rows)
+            },
+            async |query| validate(&p, query).await,
+        )
         .await;
         #[cfg(not(feature = "tui"))]
         unreachable!()
@@ -150,4 +155,69 @@ impl Search {
         }
         Ok(())
     }
+}
+
+#[cfg(feature = "tui")]
+async fn validate(p: &Profile, query: String) -> Result<jira_rs_cli_tui::Validation> {
+    use jira::cloud::{CloudClient, JqlQueriesToParse, ParseJqlQueriesRequestValidation};
+    use jira_rs_cli_tui::Validation;
+    let client = p.client(&p.deployment)?;
+    let warnings = if p.deployment == "dc" {
+        let result = jira::server::ServerClient::new(client)
+            .issue_search()
+            .search_issues()
+            .jql(query)
+            .validate_query(true)
+            .max_results(0)
+            .fields(["key"])
+            .send()
+            .await;
+        match result {
+            Ok(page)
+                if page.total.is_some()
+                    || page.issues.is_some()
+                    || page.warning_messages.is_some() =>
+            {
+                page.warning_messages
+            }
+            Err(error) if error.status() == Some(400) => {
+                let messages = error.error_messages();
+                if messages.is_empty() {
+                    return Ok(Validation::Failed);
+                }
+                return Ok(Validation::Invalid(messages.join(" ")));
+            }
+            _ => return Ok(Validation::Failed),
+        }
+    } else {
+        let response = CloudClient::new(client)
+            .jql()
+            .parse_jql_queries(
+                ParseJqlQueriesRequestValidation::Strict,
+                JqlQueriesToParse {
+                    queries: vec![query.clone()],
+                },
+            )
+            .send()
+            .await?;
+        let [parsed] = response.queries.as_slice() else {
+            return Ok(Validation::Failed);
+        };
+        if parsed.query != query {
+            return Ok(Validation::Failed);
+        }
+        if let Some(errors) = &parsed.errors
+            && !errors.is_empty()
+        {
+            return Ok(Validation::Invalid(errors.join(" ")));
+        }
+        if parsed.structure.is_none() {
+            return Ok(Validation::Failed);
+        }
+        parsed.warnings.clone()
+    };
+    Ok(match warnings {
+        Some(messages) if !messages.is_empty() => Validation::Warning(messages.join(" ")),
+        _ => Validation::Valid,
+    })
 }
