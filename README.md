@@ -14,6 +14,8 @@ Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to e
 
 Suggestions appear as you type. Press Ctrl+Space to request them manually. Use ↑ and ↓ to select an item. Enter or Tab replaces the current token and closes the menu. With the menu closed, Enter runs the search. Esc dismisses the menu first, then cancels the edit.
 
+When the display name differs from the JQL value, the menu shows both. For example, selecting `Team lead  cf[10234]` inserts `cf[10234]`. The editor also shows account identifiers next to names so you can distinguish users with the same name. Only the JQL value goes into the draft.
+
 The editor loads field and function names from the current Jira site. After a 300 ms pause it can send a field name, a value fragment and an optional history predicate to Jira for suggestions. It keeps suggestions in memory for the session. The full draft goes to Jira only for validation or search.
 
 Press F5 to send the draft to Jira for validation without replacing the current results. Ctrl+Enter also works when the terminal distinguishes it from Enter. Use F5 if you are unsure. Cloud uses strict JQL parsing. Data Center uses a search with `validateQuery=true` and `maxResults=0`. After validation the editor stays open. Press Enter to run the search.

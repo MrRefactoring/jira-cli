@@ -47,11 +47,15 @@ class Jira(BaseHTTPRequestHandler):
             completions.append((url.path, url.query))
             fields = [{"value": field, "displayName": field, "operators": ["=", "in"], "types": []}
                       for field in ("project", "status", "summary")]
+            fields.append({"value": "cf[10234]", "displayName": "Team lead - cf[10234]",
+                           "operators": ["="], "types": []})
             functions = [{"value": "currentUser()", "displayName": "currentUser()", "types": []}]
             return self.reply({"visibleFieldNames": fields, "visibleFunctionNames": functions})
         if url.path.endswith("/jql/autocompletedata/suggestions"):
             params = parse_qs(url.query)
             completions.append((url.path, params))
+            if params.get("fieldName") == ["cf[10234]"]:
+                return self.reply({"results": [{"value": "acct:123", "displayName": "<b>Al</b>ice Smith"}]})
             if params.get("fieldValue") == ["Out"]:
                 slow_started.set()
                 if not release_slow.wait(timeout=8):
@@ -149,6 +153,17 @@ def exercise(binary, command, deployment, path):
                     (base + "/suggestions", {"fieldName": ["status"], "fieldValue": [value]})
                     for value in ("Out", "In")
                 ], completions
+                os.write(master, b"\x06\x15Team")
+                until(master, b"cf[10234]")
+                os.write(master, b"\t = Al")
+                until(master, b"acct:123")
+                os.write(master, b"\r\x1b[15~")
+                until(master, b"JQL valid")
+                assert completions[-1] == (base + "/suggestions",
+                                           {"fieldName": ["cf[10234]"], "fieldValue": ["Al"]}), completions
+                assert requests[-1] == ("validate", 'cf[10234] = "acct:123"'), requests
+                os.write(master, b"\x1b")
+                until(master, b"Quit")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0

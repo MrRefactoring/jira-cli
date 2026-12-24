@@ -1,5 +1,5 @@
 use super::{Profile, Result};
-use jira_rs_cli_tui::{Catalog, Lookup, Response};
+use jira_rs_cli_tui::{Catalog, Lookup, Response, Suggestion};
 
 pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Response> {
     let client = profile.client(&profile.deployment)?;
@@ -16,13 +16,13 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
                     .visible_field_names
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|f| (f.value, f.operators))
+                    .map(|f| (Suggestion::new(f.value, f.display_name), f.operators))
                     .collect(),
                 functions: data
                     .visible_function_names
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|f| f.value)
+                    .map(|f| Suggestion::new(f.value, f.display_name))
                     .collect(),
             })
         }
@@ -37,13 +37,18 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
                     .visible_field_names
                     .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|f| Some((f.value?, f.operators.unwrap_or_default())))
+                    .filter_map(|f| {
+                        Some((
+                            Suggestion::new(f.value.or(f.cfid)?, f.display_name),
+                            f.operators.unwrap_or_default(),
+                        ))
+                    })
                     .collect(),
                 functions: data
                     .visible_function_names
                     .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|f| f.value)
+                    .filter_map(|f| Some(Suggestion::new(f.value?, f.display_name)))
                     .collect(),
             })
         }
@@ -64,7 +69,7 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
                     .results
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|v| v.value)
+                    .map(|v| Suggestion::new(v.value, v.display_name))
                     .collect(),
             )
         }
@@ -85,7 +90,7 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
                     .results
                     .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|v| v.value)
+                    .filter_map(|v| Some(Suggestion::new(v.value?, v.display_name)))
                     .collect(),
             )
         }

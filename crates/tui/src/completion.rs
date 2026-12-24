@@ -4,10 +4,11 @@ use ratatui::{
     widgets::{Block, Clear, List, ListState},
 };
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ops::Range,
     time::{Duration, Instant},
 };
+use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
@@ -22,23 +23,89 @@ pub enum Lookup {
     Values(Values),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    value: String,
+    label: Option<String>,
+}
+
+impl Suggestion {
+    pub fn new(value: String, display: impl Into<Option<String>>) -> Self {
+        let label = display
+            .into()
+            .map(|name| {
+                let plain = super::clean(&name)
+                    .replace("<b>", "")
+                    .replace("</b>", "")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .replace("&amp;", "&");
+                let trimmed = plain.trim();
+                trimmed
+                    .strip_suffix(&format!(" - {value}"))
+                    .unwrap_or(trimmed)
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty() && *name != unquote(&value));
+        Self { value, label }
+    }
+
+    fn line(&self, width: usize) -> Line<'_> {
+        let Some(label) = self.label.as_deref() else {
+            return Line::raw(self.value.as_str());
+        };
+        let available = width.saturating_sub(2);
+        let limit =
+            available.saturating_sub(Span::raw(self.value.as_str()).width().min(available / 2));
+        let mut end = label.len();
+        if Span::raw(label).width() > limit {
+            let mut used = 0;
+            for (index, c) in label.char_indices() {
+                used += c.width().unwrap_or(0);
+                if used >= limit {
+                    end = index;
+                    break;
+                }
+            }
+        }
+        let mut line = Line::from(Span::raw(&label[..end]));
+        if end < label.len() {
+            line.push_span("…");
+        }
+        line.push_span("  ");
+        line.push_span(self.value.as_str().dark_gray());
+        line
+    }
+}
+
+impl From<&str> for Suggestion {
+    fn from(value: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            label: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Catalog {
-    pub fields: Vec<(String, Vec<String>)>,
-    pub functions: Vec<String>,
+    pub fields: Vec<(Suggestion, Vec<String>)>,
+    pub functions: Vec<Suggestion>,
 }
 
 pub enum Response {
     Catalog(Catalog),
-    Values(Vec<String>),
+    Values(Vec<Suggestion>),
 }
 
 #[derive(Default)]
 pub(super) struct Hints {
     catalog: Option<Catalog>,
-    cache: VecDeque<(Values, Vec<String>)>,
+    cache: VecDeque<(Values, Vec<Suggestion>)>,
     context: Option<Context>,
-    options: Vec<String>,
+    options: Vec<Suggestion>,
     selected: usize,
 }
 
@@ -142,7 +209,14 @@ impl Hints {
             }
             Lookup::Values(key) => {
                 let values = match response {
-                    Some(Response::Values(v)) => v,
+                    Some(Response::Values(mut values)) => {
+                        for value in &mut values {
+                            if !value.value.is_empty() {
+                                value.value = literal(&value.value);
+                            }
+                        }
+                        values
+                    }
                     _ => Vec::new(),
                 };
                 if self.cache.len() == 64 {
@@ -161,13 +235,17 @@ impl Hints {
             return;
         };
         let prefix = ctx.prefix.to_lowercase();
-        let mut add = |s: &str| {
-            if !s.is_empty()
-                && !s.chars().any(char::is_control)
-                && unquote(s).to_lowercase().starts_with(&prefix)
-                && !self.options.iter().any(|v| v == s)
+        let mut seen = HashSet::new();
+        let mut add = |s: &Suggestion| {
+            if !s.value.is_empty()
+                && !s.value.chars().any(char::is_control)
+                && (unquote(&s.value).to_lowercase().starts_with(&prefix)
+                    || s.label
+                        .as_ref()
+                        .is_some_and(|label| label.to_lowercase().contains(&prefix)))
+                && seen.insert(s.value.clone())
             {
-                self.options.push(s.to_owned());
+                self.options.push(s.clone());
             }
         };
         let mut keywords: &[&str] = match ctx.expected {
@@ -197,12 +275,12 @@ impl Hints {
                     if let Some((_, ops)) = catalog.fields.iter().find(|(k, _)| {
                         ctx.field
                             .as_ref()
-                            .is_some_and(|f| unquote(k).eq_ignore_ascii_case(f))
+                            .is_some_and(|f| unquote(&k.value).eq_ignore_ascii_case(f))
                     }) && !ops.is_empty()
                     {
                         keywords = &[];
                         for op in ops {
-                            add(&op.to_ascii_uppercase());
+                            add(&op.to_ascii_uppercase().as_str().into());
                         }
                     }
                 }
@@ -213,9 +291,7 @@ impl Hints {
                         .find(|(k, _)| Some(k) == ctx.values.as_ref())
                     {
                         for value in values {
-                            if !value.is_empty() {
-                                add(&literal(value));
-                            }
+                            add(value);
                         }
                     }
                     for name in &catalog.functions {
@@ -226,7 +302,7 @@ impl Hints {
             }
         }
         for word in keywords {
-            add(word);
+            add(&(*word).into());
         }
         self.selected = previous
             .and_then(|s| self.options.iter().position(|v| *v == s))
@@ -244,6 +320,7 @@ impl Hints {
         if let Some(ctx) = &self.context
             && let Some(s) = self.options.get(self.selected)
         {
+            let s = s.value.as_str();
             let insert = if s.ends_with("()") && text[ctx.replace.end..].starts_with('(') {
                 &s[..s.len() - 2]
             } else {
@@ -259,7 +336,13 @@ impl Hints {
         if !self.open() || body.is_empty() {
             return;
         }
-        let width = body.width.min(44);
+        let width = body
+            .width
+            .min(if self.options.iter().any(|o| o.label.is_some()) {
+                76
+            } else {
+                44
+            });
         let height = body.height.min((self.options.len().min(7) + 2) as u16);
         let area = Rect::new(
             body.x + column.min(body.width - width),
@@ -267,9 +350,13 @@ impl Hints {
             width,
             height,
         );
-        let mut list = List::new(self.options.iter().map(String::as_str))
-            .highlight_style(Style::new().black().on_cyan().bold())
-            .highlight_symbol("› ");
+        let mut list = List::new(
+            self.options
+                .iter()
+                .map(|s| s.line(width.saturating_sub(4) as usize)),
+        )
+        .highlight_style(Style::new().black().on_cyan().bold())
+        .highlight_symbol("› ");
         if height > 2 {
             list = list.block(Block::bordered().title(" JQL "));
         }
@@ -279,5 +366,67 @@ impl Hints {
             area,
             &mut ListState::default().with_selected(Some(self.selected)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_and_technical_name_find_the_same_field() {
+        let field = Suggestion::new("cf[10234]".into(), "Team lead - cf[10234]".to_string());
+        assert_eq!(field.line(50).to_string(), "Team lead  cf[10234]");
+        let mut hints = Hints::default();
+        hints.receive(
+            Lookup::Catalog,
+            Some(Response::Catalog(Catalog {
+                fields: vec![(field, vec![])],
+                functions: vec![],
+            })),
+        );
+        for draft in ["team", "Lead", "cf[10"] {
+            let mut query = draft.to_owned();
+            let mut cursor = query.len();
+            hints.update(&query, cursor, false);
+            assert!(hints.open());
+            hints.accept(&mut query, &mut cursor);
+            assert_eq!(query, "cf[10234]");
+        }
+    }
+
+    #[test]
+    fn same_display_name_keeps_distinct_accounts() {
+        let mut hints = Hints::default();
+        hints.receive(Lookup::Catalog, Some(Response::Catalog(Catalog::default())));
+        let mut query = "assignee = Al".to_string();
+        let mut cursor = query.len();
+        hints.update(&query, cursor, false);
+        let (key, _) = hints.request().unwrap();
+        let values = ["acct:1", "acct:2", "acct:1"]
+            .map(|v| Suggestion::new(v.into(), Some("<b>Al</b>ice &amp; Co".into())));
+        hints.receive(key, Some(Response::Values(values.to_vec())));
+        assert_eq!(hints.options.len(), 2);
+        assert_eq!(
+            hints.options[0].line(50).to_string(),
+            "Alice & Co  \"acct:1\""
+        );
+        hints.step(true);
+        hints.accept(&mut query, &mut cursor);
+        assert_eq!(query, "assignee = \"acct:2\"");
+    }
+
+    #[test]
+    fn labels_are_optional_and_shortened_only_for_display() {
+        for name in [None, Some("".into()), Some("status".into())] {
+            assert_eq!(
+                Suggestion::new("status".into(), name).line(20).to_string(),
+                "status"
+            );
+        }
+        let s = Suggestion::new("cf[42]".into(), Some("Команда 🌱 разработки".into()));
+        let row = s.line(18);
+        assert!(row.width() <= 18);
+        assert!(row.to_string().ends_with("…  cf[42]"));
     }
 }

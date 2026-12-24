@@ -1,6 +1,6 @@
 mod completion;
 use completion::Hints;
-pub use completion::{Catalog, Lookup, Response, Values};
+pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
 use jira::jql::parser::{TokenKind, parse};
 use ratatui::{
     crossterm::{
