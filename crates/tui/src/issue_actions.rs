@@ -15,6 +15,8 @@ pub enum IssueAction {
     Move,
     Before,
     After,
+    ToSprint(i64),
+    ToBacklog,
     Assign,
     Comment,
     CopyKey,
@@ -31,6 +33,8 @@ impl IssueAction {
             Move => "Move / transition",
             Before => "Move before",
             After => "Move after",
+            ToSprint(_) => "Move to sprint",
+            ToBacklog => "Move to backlog",
             Assign => "Assign issue",
             Comment => "Add comment",
             CopyKey => "Copy key",
@@ -40,7 +44,10 @@ impl IssueAction {
     }
 
     pub fn writes(self) -> bool {
-        matches!(self, Edit | Move | Before | After | Assign | Comment)
+        matches!(
+            self,
+            Edit | Move | Before | After | ToSprint(_) | ToBacklog | Assign | Comment
+        )
     }
 }
 
@@ -58,9 +65,11 @@ pub struct IssueRequest {
     pub key: String,
     pub id: String,
     pub form: Option<IssueForm>,
+    pub transfer: Option<super::SprintTransfer>,
 }
 
 pub enum IssueReply {
+    Destinations(Vec<super::SprintRef>, Vec<super::SprintRef>),
     Message(&'static str),
     Form(IssueForm),
     Transitions(String, Vec<Value>),
@@ -83,7 +92,7 @@ pub(super) struct Menu {
     index: usize,
     offset: usize,
     rect: Rect,
-    request: IssueRequest,
+    pub(super) request: IssueRequest,
     description: bool,
     cursor: usize,
     error: Option<&'static str>,
@@ -108,15 +117,22 @@ impl Browser {
         if key.is_empty() {
             return;
         }
+        let mut commands = vec![View, Edit, Move];
+        if self.rank_view() {
+            commands.extend([Before, After]);
+        }
+        if let Some(board) = &self.board
+            && board.scrum
+        {
+            commands.extend([ToSprint(board.request.id), ToBacklog]);
+        }
+        commands.extend([Assign, Comment, CopyKey, CopyLink, Open]);
         self.issue_menu = Some(Menu {
             assignees: Assignees::default(),
-            commands: [
-                View, Edit, Move, Before, After, Assign, Comment, CopyKey, CopyLink, Open,
-            ]
-            .into_iter()
-            .filter(|a| !matches!(a, Before | After) || self.rank_view())
-            .filter(|a| !self.read_only || !a.writes())
-            .collect(),
+            commands: commands
+                .into_iter()
+                .filter(|a| !self.read_only || !a.writes())
+                .collect(),
             query: palette.then(String::new),
             index: 0,
             offset: 0,
@@ -126,6 +142,7 @@ impl Browser {
                 id: label(row, "id"),
                 action: View,
                 form: None,
+                transfer: None,
             },
             description: false,
             cursor: 0,

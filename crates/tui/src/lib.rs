@@ -10,6 +10,8 @@ pub use issue_actions::{IssueAction, IssueForm, IssueReply, IssueRequest};
 mod completion;
 mod navigation;
 mod sprint_actions;
+mod sprint_transfer;
+pub use sprint_transfer::{SprintRef, SprintTransfer};
 mod sprints;
 use completion::Hints;
 pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
@@ -62,6 +64,7 @@ struct Browser {
     panels: Vec<drag::Panel>,
     drag: Option<drag::Drag>,
     rank: Option<rank::Dialog>,
+    transfer: Option<sprint_transfer::Dialog>,
     tabs: [Rect; 4],
     list_area: Rect,
     read_only: bool,
@@ -105,6 +108,7 @@ impl Browser {
             panels: vec![],
             drag: None,
             rank: None,
+            transfer: None,
             tabs: [Rect::default(); 4],
             list_area: Rect::default(),
             read_only: true,
@@ -453,6 +457,9 @@ impl Browser {
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
         frame.render_widget(Paragraph::new(hint).reversed(), footer);
+        if let Some(dialog) = &mut self.transfer {
+            dialog.draw(frame);
+        }
         if let Some(rank) = &self.rank {
             self.draw_rank(frame, rank);
         }
@@ -535,6 +542,13 @@ impl Browser {
             return Action::Quit;
         }
         self.feedback = None;
+        if let Some(dialog) = &mut self.transfer {
+            if key.code == Esc {
+                self.transfer = None;
+                return Action::Stay;
+            }
+            return dialog.key(key);
+        }
         if self.rank.is_some() {
             return self.rank_key(key);
         }
@@ -812,6 +826,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             continue;
         }
         let action = if !interval.is_zero()
+            && browser.transfer.is_none()
             && browser.rank.is_none()
             && browser.issue_menu.is_none()
             && browser.drag.is_none()
@@ -826,6 +841,16 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 Event::Key(key) if key.kind != KeyEventKind::Release => browser.key(key),
                 Event::Resize(..) | Event::FocusLost => {
                     browser.drag = None;
+                    Action::Stay
+                }
+                Event::Mouse(mouse) if browser.transfer.is_some() => {
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        browser
+                            .transfer
+                            .as_mut()
+                            .unwrap()
+                            .click(Position::new(mouse.column, mouse.row));
+                    }
                     Action::Stay
                 }
                 Event::Mouse(_) if browser.rank.is_some() => continue,
@@ -907,6 +932,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 }
             },
             Action::Issue(request) => match (start.issue)(*request).await {
+                Ok(IssueReply::Destinations(source, targets)) => {
+                    let menu = browser.issue_menu.take().unwrap();
+                    browser.transfer =
+                        Some(sprint_transfer::Dialog::new(menu.request, source, targets));
+                }
                 Ok(IssueReply::Form(form)) => browser.issue_menu.as_mut().unwrap().start(form),
                 Ok(IssueReply::Message(message)) => {
                     browser.issue_menu = None;
@@ -917,9 +947,13 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.show_statuses(source, rows);
                 }
                 Ok(IssueReply::Saved) => {
+                    browser.transfer = None;
                     browser.issue_menu = None;
                     saved = true;
                     browser.feedback = Some(" Issue saved.");
+                }
+                Ok(IssueReply::Blocked(message)) | Err(message) if browser.transfer.is_some() => {
+                    browser.transfer.as_mut().unwrap().error = Some(message);
                 }
                 Ok(IssueReply::Blocked(message)) => {
                     browser.issue_menu.as_mut().unwrap().fail(message, true)

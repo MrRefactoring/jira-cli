@@ -66,6 +66,12 @@ In **Assign issue**, type at least two characters. After a 300 ms pause the CLI 
 
 Clipboard commands use `pbcopy` on macOS, `clip.exe` on Windows, `wl-copy` on Wayland or `xclip` on X11.
 
+### Move an issue between sprints and the backlog
+
+On a Scrum board, select an issue in Board, List or Backlog. Press `a` or Ctrl+P and choose **Move to sprint**. Search active and future sprints on the current board by name or ID. Press Enter or click a destination to review it. The preview shows the issue’s current sprint even when it belongs to another board.
+
+Choose **Move to backlog** directly or select Backlog in the picker. This removes the issue from all active and future sprints. Closed sprint history stays intact. Press Ctrl+S to submit or Esc to cancel. If the current sprint or destination changes, reopen the dialog to review the new state.
+
 ### Reorder issues
 
 On Board or Backlog, press Shift+↑ or Shift+↓ to move the selected issue before or after its visible neighbor. You can also drag it onto another issue. Drag up to place it before the target, or down to place it after. On Board, choose a target in the same column. Jira ranks issues relative to that target, including in views with a different filter. Moving down and back up can therefore change the order relative to issues hidden from the column. Dragging between Kanban columns opens a status transition instead.

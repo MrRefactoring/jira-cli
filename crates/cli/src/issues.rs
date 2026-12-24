@@ -28,6 +28,8 @@ mod search;
 #[cfg(feature = "tui")]
 mod sprint_actions;
 #[cfg(feature = "tui")]
+mod sprint_transfer;
+#[cfg(feature = "tui")]
 mod suggestions;
 mod templates;
 mod text;

@@ -153,30 +153,7 @@ pub(super) async fn load(
                 continue;
             }
             let state = group.to_ascii_lowercase();
-            let stream = if dc {
-                server
-                    .board()
-                    .get_all_sprints(id)
-                    .state(state.as_str())
-                    .start_at(start)
-                    .max_results(size)
-                    .stream()
-                    .map_ok(serde_json::to_value)
-                    .boxed()
-            } else {
-                cloud
-                    .board()
-                    .get_all_sprints(id)
-                    .state(state.as_str())
-                    .start_at(start)
-                    .max_results(size)
-                    .stream()
-                    .map_ok(serde_json::to_value)
-                    .boxed()
-            };
-            let mut page = stream.take(limit);
-            while let Some(item) = page.try_next().await? {
-                let mut row = item?;
+            for mut row in sprint_rows(p, id, &state, start, size, limit).await? {
                 let sid = row["id"].as_i64().ok_or("Sprint has no ID")?;
                 row["key"] = format!("#{sid}").into();
                 row["summary"] = row["name"].take();
@@ -354,4 +331,45 @@ pub(super) async fn rank(
         }
         Err(_) => Err("Rank outcome unknown. Check Jira before retrying."),
     }
+}
+
+pub(super) async fn sprint_rows(
+    p: &Profile,
+    id: i64,
+    state: &str,
+    start: i64,
+    size: i64,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>> {
+    let client = p.client(&p.deployment)?;
+    let server = jira::server::ServerClient::new(client.clone());
+    let cloud = jira::agile::AgileClient::new(client);
+    let dc = p.deployment == "dc";
+    let mut rows = Vec::new();
+    let stream = if dc {
+        server
+            .board()
+            .get_all_sprints(id)
+            .state(state)
+            .start_at(start)
+            .max_results(size)
+            .stream()
+            .map_ok(serde_json::to_value)
+            .boxed()
+    } else {
+        cloud
+            .board()
+            .get_all_sprints(id)
+            .state(state)
+            .start_at(start)
+            .max_results(size)
+            .stream()
+            .map_ok(serde_json::to_value)
+            .boxed()
+    };
+    let mut page = stream.take(limit);
+    while let Some(item) = page.try_next().await? {
+        rows.push(item?);
+    }
+    Ok(rows)
 }

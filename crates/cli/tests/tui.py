@@ -55,6 +55,17 @@ class Jira(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append((url.path, payload))
             return self.reply({}, 204)
+        if url.path in ("/rest/agile/1.0/sprint/32/issue", "/rest/agile/1.0/sprint/25/issue", "/rest/agile/1.0/backlog/issue"):
+            writes.append((url.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if "backlog" in url.path:
+                server.membership = None
+            elif "/25/" in url.path:
+                server.membership = {"id": 25, "name": "Week 25", "state": "active"}
+            else:
+                server.membership = {"id": 32, "name": "Planning", "state": "future"}
+            self.send_response(204)
+            self.end_headers()
+            return
         if url.path.startswith("/rest/agile/1.0/sprint"):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append((url.path, payload))
@@ -138,6 +149,10 @@ class Jira(BaseHTTPRequestHandler):
                                                "allowedValues": [{"id": "9", "value": "Approved"}]}}},
                 {"id": "13", "name": "Finish", "to": {"id": "5", "name": "Closed"}, "isAvailable": False},
             ]})
+        if url.path == "/rest/agile/1.0/issue/DEV-1":
+            assert parse_qs(url.query)["fields"] == ["sprint"]
+            requests.append((url.path, None))
+            return self.reply({"id": "1", "key": "DEV-1", "fields": {"sprint": server.membership}})
         if url.path.endswith("/issue/DEV-1"):
             requests.append((url.path, None))
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source},
@@ -184,6 +199,14 @@ class Jira(BaseHTTPRequestHandler):
                 "future": [{"id": 31, "name": "Planning", "state": state}],
                 "closed": [{"id": 10, "name": "Finished", "state": state}],
             }[state]
+            if state == "future" and server.more_sprints:
+                offset = int(parse_qs(url.query)["startAt"][0])
+                assert offset in (0, 1)
+                if offset:
+                    values[0]["id"] = 32
+                if server.deployment == "dc":
+                    values[0].pop("state")
+                return self.reply({"values": values, "startAt": offset, "total": 2, "maxResults": 1, "isLast": offset == 1})
             if server.deployment == "dc" and state == "future":
                 values[0].pop("state")
             return self.reply({"values": values, "startAt": 0, "total": len(values),
@@ -441,6 +464,8 @@ def restoration(binary):
 
 def navigation(binary, deployment, width):
     server.deployment = deployment
+    server.more_sprints = False
+    server.membership = None
     server.partial = False
     server.order = ["DEV-1", "DEV-2", "DEV-3", "DEV-4"]
     server.rank_id = 10521 if deployment == "cloud" else None
@@ -889,6 +914,54 @@ def navigation(binary, deployment, width):
                 assert b"Doing" in output and not requests, requests
                 check_board(b"3", [24], "/backlog")
                 check_board(b"r", [25], "/backlog")
+                server.more_sprints = True
+
+                def command(data):
+                    for char in data:
+                        requests.clear()
+                        os.write(master, bytes([char]))
+                        output = until(master, b"\x1b[?25l")
+                    return re.sub(rb"\x1b\[\d+;\d+H", b" ", output)
+
+                writes.clear()
+                output = command(b"\x10sprint\r")
+                assert b"#25" in output and b"#31" in output and b"#32" in output, output
+                assert [v for _, v in requests] == [None, "active", "future", "future"], requests
+                output = command(b"32\r")
+                assert b"Backlog" in output and b"Confirm" in output, output
+                command(b"\x1b")
+                assert not writes
+                command(b"\x10sprint\r32\r")
+                server.more_sprints = False
+                output = command(b"\x13")
+                assert b"changed" in output and not writes, output
+                command(b"\x1b")
+                server.more_sprints = True
+                command(b"\x10sprint\r32\r\x13")
+                assert writes == [("/rest/agile/1.0/sprint/32/issue", {"issues": ["DEV-1"]})], writes
+                assert requests[-1][0].endswith("/backlog"), requests
+                writes.clear()
+                command(b"2")
+                output = command(b"\x10sprint\rweek\r")
+                assert b"#32" in output and b"#25" in output and not writes, output
+                command(b"\x13")
+                assert writes == [("/rest/agile/1.0/sprint/25/issue", {"issues": ["DEV-1"]})], writes
+                writes.clear()
+                command(b"1")
+                output = command(b"\x10backlog\r")
+                assert b"#25" in output and b"all active and future" in output, output
+                server.membership = {"id": 77, "name": "Other board", "state": "active"}
+                output = command(b"\x13")
+                assert b"changed" in output and not writes, output
+                command(b"\x13\x1b")
+                assert not writes
+                output = command(b"\x10sprint\rbacklog\r")
+                assert b"#77" in output and b"all active and future" in output, output
+                command(b"\x13")
+                assert writes == [("/rest/agile/1.0/backlog/issue", {"issues": ["DEV-1"]})], writes
+                writes.clear()
+                server.more_sprints = False
+                check_board(b"3", [25], "/backlog")
                 requests.clear()
                 os.write(master, b"\x1b[<0;46;3M")
                 output = until(master, b"\x1b[?25l")
@@ -1005,6 +1078,9 @@ def navigation(binary, deployment, width):
                               stdout=slave, stderr=slave) as child:
             try:
                 until(master, b"\x1b[?25l")
+                output = press(b"a")
+                assert b"Move" not in output and b"sprint" not in output, output
+                press(b"\x1b")
                 press(b"4")
                 press(b"j")
                 output = press(b"a")

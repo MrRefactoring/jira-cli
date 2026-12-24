@@ -91,6 +91,9 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
     if request.id.is_empty() {
         return Err("Missing issue ID.");
     }
+    if matches!(request.action, ToSprint(_) | ToBacklog) {
+        return super::sprint_transfer::run(p, request).await;
+    }
     if request.action == Comment && request.form.is_none() {
         return Ok(IssueReply::Form(IssueForm::default()));
     }
