@@ -9,8 +9,26 @@ use std::collections::HashMap;
 pub struct Board {
     pub id: i64,
     pub title: String,
+    pub sprints: Vec<i64>,
+    pub selected_sprint: Option<i64>,
     pub columns: Vec<String>,
     pub positions: HashMap<String, usize>,
+}
+
+impl Board {
+    pub(super) fn cycle(&self, reverse: bool) -> Option<i64> {
+        let index = self
+            .sprints
+            .iter()
+            .position(|&id| Some(id) == self.selected_sprint);
+        let next = match (index, reverse) {
+            (None, false) => 0,
+            (None, true) => self.sprints.len().checked_sub(1)?,
+            (Some(i), true) => i.checked_sub(1)?,
+            (Some(i), false) => i + 1,
+        };
+        self.sprints.get(next).copied()
+    }
 }
 
 impl Browser {
@@ -128,6 +146,8 @@ mod tests {
         );
         browser.board = Some(Board {
             id: 1,
+            sprints: vec![],
+            selected_sprint: None,
             title: "Delivery".into(),
             columns: vec!["Ready".into(), "Doing".into(), "Done".into()],
             positions: HashMap::from([("A-1".into(), 0), ("A-2".into(), 2), ("A-3".into(), 0)]),

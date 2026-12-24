@@ -141,7 +141,7 @@ impl Browser {
 
     fn reload(&self) -> Action {
         match &self.board {
-            Some(board) => Action::ReloadBoard(board.id),
+            Some(board) => Action::ReloadBoard(board.id, board.selected_sprint),
             None => Action::Search(self.query.clone()),
         }
     }
@@ -310,6 +310,9 @@ impl Browser {
             Mode::Browse if self.help => {
                 " ↑/k ↓/j Move   Home/End First/last   Enter Details   Esc Back   r Refresh   q Quit"
             }
+            Mode::Browse if self.board.as_ref().is_some_and(|b| b.sprints.len() > 1) => {
+                " Tab Menu  s/S Sprint  ←→ Columns  ↑↓ Cards  Enter Details  r Refresh  q Quit"
+            }
             Mode::Browse if self.board.as_ref().is_some_and(|b| !b.columns.is_empty()) => {
                 " Tab Menu  ←→ Columns  ↑↓ Cards  Enter Details  / Find  r Refresh  q Quit"
             }
@@ -417,6 +420,13 @@ impl Browser {
         if self.sidebar.focused {
             return self.sidebar.key(key.code);
         }
+        if !ctrl
+            && let Char(c @ ('s' | 'S')) = key.code
+            && let Some(board) = &self.board
+            && board.sprints.len() > 1
+        {
+            return Action::ReloadBoard(board.id, board.cycle(c == 'S'));
+        }
         if self.board_key(key.code) {
             return Action::Stay;
         }
@@ -473,7 +483,7 @@ enum Action {
     Reset,
     Load(NavRequest),
     Open(Target),
-    ReloadBoard(i64),
+    ReloadBoard(i64, Option<i64>),
     Search(String),
     Validate,
 }
@@ -587,8 +597,8 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 browser.sidebar.loading = true;
                 navigation = Some((request.clone(), Box::pin(load(request))));
             }
-            Action::ReloadBoard(id) => {
-                match open(Target::Board(id), false).await {
+            Action::ReloadBoard(id, sprint) => {
+                match open(Target::Board(id, sprint), false).await {
                     Ok(view) => browser.set_view(view),
                     Err(_) => browser.search_failed = true,
                 }

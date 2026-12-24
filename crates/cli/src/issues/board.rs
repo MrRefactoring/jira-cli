@@ -9,6 +9,7 @@ pub(super) async fn load(
     search: &Search,
     selected: &fields::Selected,
     id: i64,
+    requested: Option<i64>,
 ) -> Result<(Filters, View)> {
     let client = p.client(&p.deployment)?;
     let server = jira::server::ServerClient::new(client.clone());
@@ -32,10 +33,11 @@ pub(super) async fn load(
         .await?
         .ok_or("Missing board filter")?;
     let name = config["name"].as_str().unwrap_or("Board");
-    let mut title = format!("{name} · Kanban");
+    let mut sprints = Vec::new();
     let mut sprint = None;
-    let scrum = config["type"].as_str() == Some("scrum");
-    if scrum {
+    let mut combined = None;
+    let mut backlog = false;
+    let title = if config["type"].as_str() == Some("scrum") {
         let active = if dc {
             server
                 .board()
@@ -55,22 +57,41 @@ pub(super) async fn load(
                 .try_collect::<Vec<_>>()
                 .await?
         };
-        match active.as_slice() {
-            [(Some(sid), label)] => {
-                sprint = Some(*sid);
-                title = format!(
-                    "{name} · Active sprint · {}",
-                    label.as_deref().unwrap_or("Unnamed")
-                );
-                query.push_str(&format!(" AND sprint = {sid}"));
-            }
-            [] => title = format!("{name} · No active sprint"),
-            _ => return Err("Expected one active sprint".into()),
+        for (sid, _) in &active {
+            sprints.push(sid.ok_or("Active sprint has no ID")?);
         }
-    }
+        let selected_index = if active.len() == 1 {
+            Some(0)
+        } else {
+            sprints.iter().position(|&sid| Some(sid) == requested)
+        };
+        if active.is_empty() {
+            backlog = true;
+            format!("{name} · Backlog · No active sprint")
+        } else if let Some(i) = selected_index {
+            let sid = sprints[i];
+            sprint = Some(sid);
+            query.push_str(&format!(" AND sprint = {sid}"));
+            let label = active[i].1.as_deref().unwrap_or("Unnamed");
+            format!("{name} · Active sprint · {label} (#{sid})")
+        } else {
+            let ids = sprints
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let clause = format!("sprint in ({ids})");
+            query.push_str(" AND ");
+            query.push_str(&clause);
+            combined = Some(clause);
+            format!("{name} · All active sprints ({})", sprints.len())
+        }
+    } else {
+        format!("{name} · Kanban")
+    };
     let mut columns = Vec::new();
     let mut statuses = HashMap::new();
-    if let Some(configured) = config["columnConfig"]["columns"].as_array() {
+    if !backlog && let Some(configured) = config["columnConfig"]["columns"].as_array() {
         for column in configured {
             let index = columns.len();
             columns.push(column["name"].as_str().unwrap_or("Unnamed").to_string());
@@ -86,85 +107,111 @@ pub(super) async fn load(
     let mut board = Board {
         id,
         title,
+        selected_sprint: sprint.filter(|_| sprints.len() > 1),
+        sprints,
         columns,
         positions: HashMap::new(),
     };
     let mut rows = Vec::new();
-    if !scrum || sprint.is_some() {
-        let (offset, limit) = search.window.bounds(100)?;
-        let size = i64::from(
-            search
-                .window
-                .page_size
-                .map_or(limit.min(100) as u32, |v| v.get()),
-        );
-        let mut wire = selected.wire.clone();
-        for field in ["summary", "status"] {
-            if !wire.iter().any(|f| f == field || f == "*all") {
-                wire.push(field.into());
-            }
+
+    let (offset, limit) = search.window.bounds(100)?;
+    let size = i64::from(
+        search
+            .window
+            .page_size
+            .map_or(limit.min(100) as u32, |v| v.get()),
+    );
+    let mut wire = selected.wire.clone();
+    for field in ["summary", "status"] {
+        if !wire.iter().any(|f| f == field || f == "*all") {
+            wire.push(field.into());
         }
-        let mut stream = if dc {
-            let issues = match sprint {
-                Some(sid) => server
-                    .board()
-                    .get_board_issues_for_sprint(id, sid)
-                    .fields(wire)
-                    .max_results(size)
-                    .start_at(offset.try_into()?)
-                    .stream(),
-                None => server
-                    .board()
-                    .get_issues_for_board(id)
-                    .fields(wire)
-                    .max_results(size)
-                    .start_at(offset.try_into()?)
-                    .stream(),
-            };
-            issues.map_ok(serde_json::to_value).boxed()
-        } else {
-            let issues = match sprint {
-                Some(sid) => cloud
-                    .board()
-                    .get_board_issues_for_sprint(id, sid)
-                    .fields(wire)
-                    .max_results(size)
-                    .stream(),
-                None => cloud
+    }
+    let mut stream = if dc {
+        let issues = match sprint {
+            Some(sid) => server
+                .board()
+                .get_board_issues_for_sprint(id, sid)
+                .fields(wire)
+                .max_results(size)
+                .start_at(offset.try_into()?)
+                .stream(),
+            None if backlog => server
+                .board()
+                .get_issues_for_backlog(id)
+                .fields(wire)
+                .max_results(size)
+                .start_at(offset.try_into()?)
+                .stream(),
+            None => {
+                let request = server
                     .board()
                     .get_issues_for_board(id)
                     .fields(wire)
                     .max_results(size)
-                    .stream(),
-            };
-            issues.map_ok(serde_json::to_value).boxed()
+                    .start_at(offset.try_into()?);
+                match combined {
+                    Some(jql) => request.jql(jql),
+                    None => request,
+                }
+                .stream()
+            }
         };
-        let mut skipped = if dc { 0 } else { offset };
-        let unmapped = board.columns.len();
-        while rows.len() < limit {
-            let Some(issue) = stream.try_next().await? else {
-                break;
-            };
-            let issue = issue?;
-            if skipped > 0 {
-                skipped -= 1;
-                continue;
-            }
-            if unmapped > 0 {
-                let col = issue["fields"]["status"]["id"]
-                    .as_str()
-                    .and_then(|id| statuses.get(id))
-                    .copied()
-                    .unwrap_or(unmapped);
-                if col == board.columns.len() {
-                    board.columns.push("Unmapped".into());
+        issues.map_ok(serde_json::to_value).boxed()
+    } else {
+        let issues = match sprint {
+            Some(sid) => cloud
+                .board()
+                .get_board_issues_for_sprint(id, sid)
+                .fields(wire)
+                .max_results(size)
+                .stream(),
+            None if backlog => cloud
+                .board()
+                .get_issues_for_backlog(id)
+                .fields(wire)
+                .max_results(size)
+                .stream(),
+            None => {
+                let request = cloud
+                    .board()
+                    .get_issues_for_board(id)
+                    .fields(wire)
+                    .max_results(size);
+                match combined {
+                    Some(jql) => request.jql(jql),
+                    None => request,
                 }
-                if let Some(key) = issue["key"].as_str() {
-                    board.positions.insert(key.to_owned(), col);
-                }
+                .stream()
             }
-            rows.push(normalize(issue, true, cli));
+        };
+        issues.map_ok(serde_json::to_value).boxed()
+    };
+    let mut skipped = if dc { 0 } else { offset };
+    let unmapped = board.columns.len();
+    while rows.len() < limit {
+        let Some(issue) = stream.try_next().await? else {
+            break;
+        };
+        let issue = issue?;
+        if skipped > 0 {
+            skipped -= 1;
+            continue;
         }
+        if unmapped > 0 {
+            let col = issue["fields"]["status"]["id"]
+                .as_str()
+                .and_then(|id| statuses.get(id))
+                .copied()
+                .unwrap_or(unmapped);
+            if col == board.columns.len() {
+                board.columns.push("Unmapped".into());
+            }
+            if let Some(key) = issue["key"].as_str() {
+                board.positions.insert(key.to_owned(), col);
+            }
+        }
+        rows.push(normalize(issue, true, cli));
     }
     Ok((
         filters,

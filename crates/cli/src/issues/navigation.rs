@@ -20,7 +20,7 @@ fn board(id: Option<i64>, name: Option<String>) -> Option<Entry> {
     let id = id?;
     Some(Entry(
         format!("{id} {}", name.unwrap_or_default()),
-        Target::Board(id),
+        Target::Board(id, None),
     ))
 }
 
@@ -212,7 +212,7 @@ pub(super) async fn resolve(cli: &Cli, p: &Profile, target: Target) -> Result<(F
         Target::Query(name) => filters.query = Some(name),
         Target::Filter(id) => filters.filter = Some(id),
         Target::Project(key) => filters.project = Some(key),
-        Target::Board(_) => return Err("Expected a list selection".into()),
+        Target::Board(..) => return Err("Expected a list selection".into()),
         Target::EnterId => return Err("Missing filter ID".into()),
     }
     let source = filters.source(cli, p, true).await?;

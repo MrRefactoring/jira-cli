@@ -29,11 +29,13 @@ The browser requests up to 50 entries at a time for Cloud projects, Cloud filter
 | Saved queries | Named searches from `[issue.queries]` |
 | Jira filters | Visible filters on Cloud or a numeric filter ID on Data Center |
 | Projects | Issues in the selected project |
-| Boards | Kanban columns or the active sprint on a Scrum board |
+| Boards | Kanban columns, active Scrum sprints or the Scrum backlog |
 
 The board view uses Jira's column order and status mappings. Cards with an unknown status appear under **Unmapped**. Use ←/→ or `h`/`l` to change columns, ↑/↓ or `k`/`j` to select a card, and Enter to view details. These keys only change the selection. Counts reflect the loaded issues after local filtering. The default window is 100 issues.
 
-The browser remembers the board ID. On restart or refresh it reads the board configuration and checks for the current sprint again. For a saved board, `--print-jql` shows the saved base filter. The interactive view uses the board or sprint issue endpoint.
+If multiple sprints are active, the Scrum board opens with their combined issues. Press `s` to cycle through individual sprints and back to the combined view. Press `Shift+S` to cycle in reverse. Refresh keeps the selected sprint while it is active. If it ends, the board shows the remaining active sprints. With no active sprint, the browser opens the backlog and displays **No active sprint**.
+
+The browser remembers the board ID. On restart or refresh it reads the board configuration and checks for the current sprint again. For a saved board, `--print-jql` shows the saved base filter. The interactive view uses the board, sprint or backlog endpoint.
 
 Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL and Ctrl+U to clear it. Syntax diagnostics run locally.
 

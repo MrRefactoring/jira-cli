@@ -79,11 +79,11 @@ class Jira(BaseHTTPRequestHandler):
         if url.path == "/rest/agile/1.0/board/7/sprint":
             requests.append((url.path, None))
             assert parse_qs(url.query)["state"] == ["active"]
-            return self.reply({"values": [{"id": server.sprint, "name": f"Week {server.sprint}",
-                                            "state": "active"}],
-                               "startAt": 0, "total": 1, "maxResults": 50, "isLast": True})
-        if url.path.endswith("/issue") and "/board/7/" in url.path:
-            requests.append((url.path, None))
+            active = [{"id": sid, "name": f"Week {sid}", "state": "active"} for sid in server.sprints]
+            return self.reply({"values": active, "startAt": 0, "total": len(active),
+                               "maxResults": 50, "isLast": True})
+        if url.path.endswith(("/issue", "/backlog")) and "/board/7/" in url.path:
+            requests.append((url.path, parse_qs(url.query).get("jql", [None])[0]))
             issues = [{"id": str(i), "key": f"DEV-{i}", "self": "https://example.invalid",
                        "fields": {"summary": summary, "status": {"id": str(i), "name": "Status"}}}
                       for i, summary in enumerate(["Alpha", "Beta", "Gamma", "Delta"], 1)]
@@ -327,7 +327,7 @@ def restoration(binary):
 
 def navigation(binary, deployment, width):
     server.kind = "kanban" if deployment == "cloud" else "scrum"
-    server.sprint = 8
+    server.sprints = [8]
     board_path = "/rest/software/1.0/board/7" if deployment == "cloud" else "/rest/agile/1.0/board/7"
     env = dict(HOME=home, JIRA_CONFIG_DIR=home, JIRA_NO_COMPLETION="1",
                JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment,
@@ -406,7 +406,7 @@ def navigation(binary, deployment, width):
     saved = subprocess.check_output([binary, "tui", "--print-jql"], cwd=home, env=env)
     assert saved.strip() == b"filter = 53", saved
     server.kind = "scrum" if deployment == "cloud" else "kanban"
-    server.sprint = 9
+    server.sprints = [9]
     requests.clear()
     master, slave = pty.openpty()
     try:
@@ -414,15 +414,36 @@ def navigation(binary, deployment, width):
         with subprocess.Popen([binary, "tui"], env=env, cwd=home, stdin=slave, stdout=slave,
                               stderr=slave) as child:
             try:
-                output = until(master, b"Menu")
+                output = until(master, b"\x1b[?25l")
                 assert (b"Week 9" if deployment == "cloud" else b"Kanban") in output, output
                 suffix = "/sprint/9/issue" if deployment == "cloud" else "/issue"
                 assert requests[-1][0] == board_path + suffix, requests
                 if deployment == "cloud":
-                    server.sprint = 17
+                    server.sprints = [17]
                     os.write(master, b"r")
-                    until(master, b"17")
+                    until(master, b"\x1b[?25l")
                     assert requests[-1][0] == board_path + "/sprint/17/issue", requests
+                server.kind = "scrum"
+
+                def check_board(key, sprints, suffix, jql=None):
+                    server.sprints = sprints
+                    requests.clear()
+                    os.write(master, key)
+                    output = until(master, b"\x1b[?25l")
+                    assert requests[-1] == (board_path + suffix, jql), requests
+                    return output
+
+                combined = "sprint in (21, 22)"
+                output = check_board(b"r", [21, 22], "/issue", combined)
+                assert b"s/S" in output, output
+                check_board(b"s", [21, 22], "/sprint/21/issue")
+                check_board(b"r", [22, 21], "/sprint/21/issue")
+                check_board(b"s", [22, 21], "/issue", "sprint in (22, 21)")
+                check_board(b"S", [22, 21], "/sprint/21/issue")
+                check_board(b"r", [22, 23], "/issue", "sprint in (22, 23)")
+                output = check_board(b"r", [], "/backlog")
+                assert b"Backlog" in output and b"Alpha" in output, output
+                check_board(b"r", [24], "/sprint/24/issue")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0
