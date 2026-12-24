@@ -21,7 +21,7 @@ use ratatui::{
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 use serde_json::Value;
-pub use sprint_actions::{SprintAction, SprintChange, SprintError};
+pub use sprint_actions::{SprintAction, SprintChange, SprintError, SprintTotals};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -603,6 +603,7 @@ enum Action {
     Open(Target),
     ReloadBoard(BoardRequest),
     ExpandGroup(usize, BoardRequest),
+    PreviewSprint(i64, i64),
     SaveSprint(Box<SprintChange>),
     Search(String),
     Validate,
@@ -641,7 +642,8 @@ pub struct View {
     pub board: Option<Board>,
 }
 
-pub struct Start<W> {
+pub struct Start<W, P> {
+    pub preview: P,
     pub save: W,
     pub read_only: bool,
     pub dc: bool,
@@ -650,7 +652,10 @@ pub struct Start<W> {
 }
 
 pub async fn browse<F: Future<Output = Result<Response>>>(
-    start: Start<impl AsyncFn(SprintChange) -> std::result::Result<(), SprintError>>,
+    start: Start<
+        impl AsyncFn(SprintChange) -> std::result::Result<(), SprintError>,
+        impl AsyncFn(i64, i64) -> std::result::Result<SprintTotals, SprintError>,
+    >,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
     mut reset: Option<impl FnOnce() -> Result<()>>,
@@ -770,6 +775,14 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         }
         match action {
             Action::Stay => {}
+            Action::PreviewSprint(board, id) => match (start.preview)(board, id).await {
+                Ok(totals) => {
+                    if let Some(dialog) = browser.dialog.as_mut() {
+                        dialog.totals = Some(totals);
+                    }
+                }
+                Err(error) => browser.save_error(error),
+            },
             Action::SaveSprint(change) => {
                 let Some(board) = browser.board.as_ref() else {
                     continue;

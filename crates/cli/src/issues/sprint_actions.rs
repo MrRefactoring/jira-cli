@@ -1,7 +1,73 @@
 use super::Profile;
 use jira::core::Body;
-use jira_rs_cli_tui::{SprintAction, SprintChange, SprintError};
+use jira::futures_util::{StreamExt, TryStreamExt};
+use jira_rs_cli_tui::{SprintAction, SprintChange, SprintError, SprintTotals};
 use serde_json::Value;
+
+pub(super) async fn preview(p: &Profile, board: i64, id: i64) -> Result<SprintTotals, SprintError> {
+    use SprintError::Rejected;
+    let client = p
+        .client(&p.deployment)
+        .map_err(|_| Rejected("Cannot open Jira profile"))?;
+    let server = jira::server::ServerClient::new(client.clone());
+    let cloud = jira::agile::AgileClient::new(client);
+    let dc = p.deployment == "dc";
+    let config = if dc {
+        server.board().get_configuration(board).send_raw().await
+    } else {
+        cloud.board().get_configuration(board).send_raw().await
+    }
+    .map_err(|_| Rejected("Cannot read board configuration."))?;
+    let invalid = || Rejected("Cannot identify the board's completed statuses.");
+    let done = config["columnConfig"]["columns"]
+        .as_array()
+        .and_then(|columns| columns.last())
+        .and_then(|column| column["statuses"].as_array())
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|status| status["id"].as_str().ok_or_else(invalid))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut issues = if dc {
+        server
+            .sprint()
+            .get_issues_for_sprint(id)
+            .fields(["status"])
+            .max_results(100)
+            .stream()
+            .map_ok(|issue| issue.fields)
+            .boxed()
+    } else {
+        cloud
+            .sprint()
+            .get_issues_for_sprint(id)
+            .fields(["status"])
+            .max_results(100)
+            .stream()
+            .map_ok(|issue| issue.fields)
+            .boxed()
+    };
+    let mut totals = SprintTotals {
+        completed: 0,
+        incomplete: 0,
+    };
+    while let Some(fields) = issues
+        .try_next()
+        .await
+        .map_err(|_| Rejected("Cannot load all sprint issues."))?
+    {
+        let status = fields
+            .as_ref()
+            .and_then(|f| f.get("status"))
+            .and_then(|s| s["id"].as_str())
+            .ok_or(Rejected("Missing issue status."))?;
+        if done.contains(&status) {
+            totals.completed += 1;
+        } else {
+            totals.incomplete += 1;
+        }
+    }
+    Ok(totals)
+}
 
 pub(super) async fn save(p: &Profile, change: SprintChange) -> Result<(), SprintError> {
     use SprintAction::*;
@@ -69,7 +135,13 @@ pub(super) async fn save(p: &Profile, change: SprintChange) -> Result<(), Sprint
         fields.retain(|key, value| current[key] != *value);
         match change.action {
             Start => body["state"] = "active".into(),
-            Complete => body["state"] = "closed".into(),
+            Complete => {
+                let expected = change.totals.ok_or_else(invalid)?;
+                if preview(p, change.board, id).await? != expected {
+                    return Err(Rejected("Sprint counts changed. Reopen to review."));
+                }
+                body["state"] = "closed".into();
+            }
             Edit if fields.is_empty() => return Ok(()),
             _ => {}
         }

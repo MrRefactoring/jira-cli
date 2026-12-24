@@ -160,6 +160,7 @@ impl Search {
                     refresh_seconds: refresh.unwrap_or(30),
                     read_only: p.read_only,
                     dc: p.deployment == "dc",
+                    preview: async |board, id| super::sprint_actions::preview(&p, board, id).await,
                     save: async |change| super::sprint_actions::save(&p, change).await,
                 },
                 async |section| super::navigation::load(cli, &p, section).await,

@@ -29,7 +29,14 @@ impl SprintAction {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct SprintTotals {
+    pub completed: usize,
+    pub incomplete: usize,
+}
+
 pub struct SprintChange {
+    pub totals: Option<SprintTotals>,
     pub board: i64,
     pub action: SprintAction,
     pub original: Value,
@@ -59,6 +66,7 @@ pub(super) struct Dialog {
     edit: Value,
     action: Option<SprintAction>,
     confirm: bool,
+    pub(super) totals: Option<SprintTotals>,
     error: Option<SprintError>,
     rect: Rect,
 }
@@ -93,6 +101,7 @@ impl Dialog {
             board: self.board,
             action: self.action.unwrap(),
             original: self.original.clone(),
+            totals: self.totals,
             patch,
         }))
     }
@@ -117,7 +126,9 @@ impl Dialog {
         }
         if self.confirm {
             return match key.code {
-                Char('y') => Some(self.change()),
+                Char('y') if self.action != Some(Complete) || self.totals.is_some() => {
+                    Some(self.change())
+                }
                 Char('n') => None,
                 _ => Some(Action::Stay),
             };
@@ -202,6 +213,12 @@ impl Dialog {
                 self.action = Some(command);
                 self.edit = self.original.clone();
                 self.index = 0;
+                if command == Complete {
+                    if let Some(id) = self.original["id"].as_i64() {
+                        return Some(Action::PreviewSprint(self.board, id));
+                    }
+                    self.error = Some(SprintError::Rejected("Missing sprint ID."));
+                }
             }
             _ => {}
         }
@@ -238,11 +255,28 @@ impl Dialog {
                         .into(),
                     );
                 }
-                lines.push(
-                    Line::from(format!("{}?  y Confirm  n Cancel", action.title()))
-                        .yellow()
-                        .bold(),
-                );
+                if let Some(totals) = self.totals {
+                    lines.push(
+                        format!(
+                            "Visible issues   Completed: {}   Incomplete: {}",
+                            totals.completed, totals.incomplete
+                        )
+                        .into(),
+                    );
+                    lines.push(
+                        Line::from("This closes the sprint. Jira handles unfinished issues.")
+                            .yellow(),
+                    );
+                }
+                if action == Complete && self.totals.is_none() {
+                    lines.push("Esc Back".into());
+                } else {
+                    lines.push(
+                        Line::from(format!("{}?  y Confirm  n Cancel", action.title()))
+                            .yellow()
+                            .bold(),
+                    );
+                }
             } else {
                 for (i, &(field, name)) in self.fields().iter().enumerate() {
                     let text = format!("{name:6} {}", label(&self.edit, field));
@@ -353,6 +387,7 @@ impl Browser {
             index: 0,
             action: None,
             confirm: false,
+            totals: None,
             error: None,
             rect: Rect::default(),
         });
@@ -393,6 +428,7 @@ impl Browser {
 
     pub(super) fn save_error(&mut self, error: SprintError) {
         if let Some(dialog) = self.dialog.as_mut() {
+            dialog.totals = None;
             dialog.error = Some(error);
         }
     }

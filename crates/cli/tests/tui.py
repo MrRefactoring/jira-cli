@@ -1,6 +1,7 @@
 import json
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -80,8 +81,26 @@ class Jira(BaseHTTPRequestHandler):
                                "columnConfig": {"columns": [
                                    {"name": "Ready", "statuses": [{"id": "1"}, {"id": "3"}]},
                                    {"name": "Doing", "statuses": [{"id": "2"}]},
-                                   {"name": "Done", "statuses": []},
+                                   {"name": "Done", "statuses": [{"id": "5"}, {"id": "6"}]},
                                ]}})
+        if url.path in ("/rest/software/1.0/sprint/25/issue", "/rest/agile/1.0/sprint/25/issue"):
+            cloud = server.deployment == "cloud"
+            assert ("/software/" in url.path) == cloud
+            params = parse_qs(url.query)
+            assert params["fields"] == ["status"], params
+            second = params.get("nextPageToken") == ["more"] if cloud else params.get("startAt") == ["2"]
+            requests.append((url.path, second))
+            if second and server.last_status is None:
+                return self.reply({}, 403)
+            statuses = [server.last_status] if second else ["5", "4"]
+            issues = [{"id": str(i), "key": f"DEV-{i}", "self": "https://example.invalid",
+                       "fields": {"status": {"id": status}}}
+                      for i, status in enumerate(statuses, 3 if second else 1)]
+            if cloud:
+                page = {"isLast": True} if second else {"isLast": False, "nextPageToken": "more"}
+            else:
+                page = {"startAt": 2 if second else 0, "maxResults": 2, "total": 3}
+            return self.reply({"issues": issues, **page})
         if url.path.startswith("/rest/agile/1.0/sprint/"):
             sid = int(url.path.split("/")[-1])
             requests.append((url.path, None))
@@ -537,10 +556,24 @@ def navigation(binary, deployment, width):
                 output = press(b"a")
                 assert b"Complete" in output and b"Start" not in output, output
                 press(b"\x1b")
-                keys(b"\x10complete\r")
+                server.last_status = "6"
+                keys(b"\x10complete")
+                output = press(b"\r")
+                output = re.sub(rb"\x1b\[\d+;\d+H", b" ", output)
+                assert b"Completed: 2" in output and b"Incomplete: 1" in output, output
+                assert b"Jira handles unfinished issues" in output, output
                 press(b"\r")
                 press(b"n")
                 assert not writes
+                server.last_status = None
+                keys(b"\x10complete\ry\x1b")
+                assert not writes
+                server.last_status = "6"
+                keys(b"\x10complete\r")
+                server.last_status = "2"
+                output = press(b"y")
+                assert b"counts changed" in output and not writes, output
+                press(b"\x1b")
                 keys(b"\x10complete\ry")
                 assert writes == [(endpoint + "/25", {"state": "closed"})], writes
                 right = f"\x1b[<2;{32 if width > 104 else 4};8M".encode()
