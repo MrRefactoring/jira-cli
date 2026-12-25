@@ -1,4 +1,7 @@
 use super::{Cli, Profile, card_moves, text, valid_identifier, web};
+use jira_rs_cli_tui::{
+    CreateField, CreatePage, CreateReply, choice_id, choice_value, multiple, selectable,
+};
 use jira_rs_cli_tui::{IssueAction::*, IssueForm, IssueReply, IssueRequest};
 use serde_json::{Value, json};
 use std::{
@@ -103,7 +106,27 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
     let dc = p.deployment == "dc";
     let server = jira::server::ServerClient::new(client.clone());
     let cloud = jira::cloud::CloudClient::new(client.clone());
+    let metadata = if request.action == Fields {
+        super::schema::edit(p, key)
+            .await
+            .map_err(|_| "Cannot read editable fields.")?
+    } else {
+        Value::Null
+    };
     let selection = match request.action {
+        Fields => {
+            let keys = metadata
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, m)| editable(k, m))
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>();
+            if keys.is_empty() {
+                return Err("No editable choice fields.");
+            }
+            keys
+        }
         Edit => vec!["summary", "description"],
         Assign => vec!["assignee"],
         _ => vec!["status"],
@@ -135,6 +158,43 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
             ..Default::default()
         };
         match request.action {
+            Fields => {
+                let mut fields = Vec::new();
+                for (id, m) in metadata.as_object().unwrap() {
+                    if !editable(id, m) {
+                        continue;
+                    }
+                    let Some(raw) = current.get(id) else { continue };
+                    let Some(initial) = initial(raw, m, dc) else {
+                        continue;
+                    };
+                    fields.push(CreateField {
+                        key: id.clone(),
+                        name: m["name"].as_str().unwrap_or(id).into(),
+                        meta: m.clone(),
+                        required: m["required"] == true,
+                        hint: if multiple(m) {
+                            "Comma-separated IDs"
+                        } else {
+                            "Enter ID"
+                        }
+                        .into(),
+                        value: initial.clone(),
+                        initial,
+                        ..Default::default()
+                    });
+                }
+                if fields.is_empty() {
+                    return Err("No readable choice fields.");
+                }
+                return Ok(IssueReply::Fields(CreatePage {
+                    project: key.rsplit_once('-').ok_or("Missing project.")?.0.into(),
+                    fields,
+                    note: "Only changed fields are saved.".into(),
+                    edit: Some((key.clone(), request.id, current.clone())),
+                    ..Default::default()
+                }));
+            }
             Edit => {
                 form.text = current["summary"]
                     .as_str()
@@ -166,24 +226,60 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
     };
     let invalid = "Cannot prepare issue change.";
     let req = match request.action {
-        Edit => {
-            if form.text.trim().is_empty() {
-                return Err("Summary cannot be empty.");
-            }
-            let raw = &form.original["description"];
-            let (_, mut desc) = description(raw, dc, Some(&form.description))?;
-            if desc != *raw && (desc == "" || desc["content"] == json!([])) {
-                desc = Value::Null;
-            }
+        Edit | Fields => {
             let mut fields = json!({});
-            for (field, next) in [("summary", json!(form.text)), ("description", desc)] {
-                if next == form.original[field] || current.get(field) == Some(&next) {
-                    continue;
+            if request.action == Fields {
+                for f in form.fields.iter().filter(|f| f.initial != f.value) {
+                    let m = &metadata[&f.key];
+                    if !editable(&f.key, m)
+                        || m["schema"] != f.meta["schema"]
+                        || current.get(&f.key) != form.original.get(&f.key)
+                    {
+                        return Err("Field changed in Jira. Reopen to review before saving.");
+                    }
+                    let next = if f.value.trim().is_empty() {
+                        if f.key == "assignee" {
+                            return Err("Use Assign issue and F3 to unassign.");
+                        }
+                        if m["required"] == true {
+                            return Err("Required field cannot be cleared.");
+                        }
+                        if multiple(m) { json!([]) } else { Value::Null }
+                    } else {
+                        choice_value(&f.key, m, &f.value, dc)
+                            .ok_or("Invalid selection. Check available choices.")?
+                    };
+                    if super::create_form::sprint_field(m)
+                        && !next.is_null()
+                        && !super::create_form::sprint_open(
+                            p,
+                            next.as_i64().ok_or("Invalid sprint ID.")?,
+                        )
+                        .await
+                    {
+                        return Err("Sprint unavailable. Check the sprint ID.");
+                    }
+                    fields[&f.key] = next;
                 }
-                if current.get(field) != form.original.get(field) {
-                    return Err("Field changed in Jira. Reopen to review before saving.");
+            } else {
+                if form.text.trim().is_empty() {
+                    return Err("Summary cannot be empty.");
                 }
-                fields[field] = next;
+                let raw = &form.original["description"];
+                let (_, mut desc) = description(raw, dc, Some(&form.description))?;
+                if desc != *raw && (desc == "" || desc["content"] == json!([])) {
+                    desc = Value::Null;
+                }
+
+                for (field, next) in [("summary", json!(form.text)), ("description", desc)] {
+                    if next == form.original[field] || current.get(field) == Some(&next) {
+                        continue;
+                    }
+                    if current.get(field) != form.original.get(field) {
+                        return Err("Field changed in Jira. Reopen to review before saving.");
+                    }
+                    fields[field] = next;
+                }
             }
             if fields == json!({}) {
                 return Err("No changes to save.");
@@ -267,5 +363,79 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
         _ => Ok(IssueReply::Blocked(
             "Outcome unknown. Check Jira before retrying.",
         )),
+    }
+}
+
+fn editable(id: &str, m: &Value) -> bool {
+    m.is_object()
+        && !matches!(
+            id,
+            "project" | "issuetype" | "status" | "resolution" | "parent"
+        )
+        && selectable(id, m)
+        && m["operations"]
+            .as_array()
+            .is_none_or(|ops| ops.iter().any(|op| op == "set"))
+}
+
+fn initial(raw: &Value, m: &Value, dc: bool) -> Option<String> {
+    if raw.is_null() {
+        return Some(String::new());
+    }
+    if let Some(items) = raw.as_array() {
+        if !multiple(m) {
+            let mut open = items
+                .iter()
+                .filter(|i| matches!(i["state"].as_str(), Some("active" | "future")));
+            let Some(item) = open.next() else {
+                return items
+                    .iter()
+                    .all(|i| i["state"] == "closed")
+                    .then(String::new);
+            };
+            return if open.next().is_none() {
+                choice_id(item, m, dc)
+            } else {
+                None
+            };
+        }
+        return Some(
+            items
+                .iter()
+                .map(|i| choice_id(i, m, dc))
+                .collect::<Option<Vec<_>>>()?
+                .join(", "),
+        );
+    }
+    choice_id(raw, m, dc)
+}
+
+pub(super) async fn save_fields(
+    cli: &Cli,
+    p: &Profile,
+    page: CreatePage,
+) -> std::result::Result<CreateReply, String> {
+    let (key, id, original) = page.edit.ok_or("Missing issue.")?;
+    let form = IssueForm {
+        original,
+        fields: page.fields,
+        ..Default::default()
+    };
+    match run(
+        cli,
+        p,
+        IssueRequest {
+            key,
+            id,
+            action: Fields,
+            form: Some(form),
+            transfer: None,
+        },
+    )
+    .await?
+    {
+        IssueReply::Saved => Ok(CreateReply::Updated),
+        IssueReply::Blocked(message) => Ok(CreateReply::Error(message.into(), true)),
+        _ => Err("Unexpected issue response.".into()),
     }
 }

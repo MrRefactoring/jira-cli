@@ -2,6 +2,8 @@ mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
 mod create;
+mod picker;
+pub use picker::{Source, choice_id, choice_value, multiple, selectable};
 mod drag;
 pub use create::{CreateField, CreatePage, CreateReply, CreateRequest};
 mod rank;
@@ -66,6 +68,7 @@ struct Browser {
     panels: Vec<drag::Panel>,
     drag: Option<drag::Drag>,
     project: Option<String>,
+    picker: Option<picker::Picker>,
     create: Option<create::Dialog>,
     created: Option<String>,
     rank: Option<rank::Dialog>,
@@ -113,6 +116,7 @@ impl Browser {
             panels: vec![],
             drag: None,
             project: None,
+            picker: None,
             create: None,
             created: None,
             rank: None,
@@ -500,6 +504,9 @@ impl Browser {
         if let Some(dialog) = self.dialog.as_mut() {
             dialog.draw(frame);
         }
+        if let Some(p) = &self.picker {
+            p.draw(frame)
+        }
     }
 
     fn edit(&mut self, key: KeyEvent) -> Action {
@@ -571,6 +578,9 @@ impl Browser {
         }
         self.feedback = None;
         self.created = None;
+        if self.pick_key(key) {
+            return Action::Stay;
+        }
         if let Some(dialog) = &mut self.create {
             if key.code == Esc {
                 self.create = None;
@@ -599,7 +609,7 @@ impl Browser {
                 self.moves = None;
                 return Action::Stay;
             }
-            return dialog.key(key);
+            return dialog.key(key, self.dc);
         }
         if self.dialog.is_some() {
             return self.dialog_key(key);
@@ -841,9 +851,13 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             navigation = None;
             continue 'screen;
         }
-        let request = match &browser.issue_menu {
-            Some(menu) => menu.lookup(),
-            None => browser.hints.request(),
+        let request = if let Some(p) = &browser.picker {
+            p.request()
+        } else {
+            match &browser.issue_menu {
+                Some(menu) => menu.lookup(),
+                None => browser.hints.request(),
+            }
         };
         if let Some((key, delay)) = request {
             if pending.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -858,7 +872,9 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             }
             let (key, future) = pending.as_mut().unwrap();
             if let Some(result) = until_input(future).await? {
-                if let Some(menu) = &mut browser.issue_menu {
+                if let Some(p) = &mut browser.picker {
+                    p.receive(result.ok())
+                } else if let Some(menu) = &mut browser.issue_menu {
                     menu.receive(key, result.ok());
                 } else {
                     browser.hints.receive(key.clone(), result.ok());
@@ -894,6 +910,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
+                Event::Mouse(_) if browser.picker.is_some() => continue,
                 Event::Mouse(_) if browser.create.is_some() => continue,
                 Event::Mouse(mouse) if browser.transfer.is_some() => {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
@@ -998,6 +1015,10 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.issue_menu = None;
                     browser.show_statuses(source, rows);
                 }
+                Ok(IssueReply::Fields(page)) => {
+                    browser.issue_menu = None;
+                    browser.create = Some(create::Dialog::new(page));
+                }
                 Ok(IssueReply::Saved) => {
                     browser.transfer = None;
                     browser.issue_menu = None;
@@ -1014,6 +1035,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             },
             Action::Create(request) => match (start.create)(*request).await {
                 CreateReply::Page(page) => browser.create = Some(create::Dialog::new(page)),
+                CreateReply::Updated => {
+                    browser.create = None;
+                    saved = true;
+                    browser.feedback = Some(" Issue saved.");
+                }
                 CreateReply::Created(key) => {
                     browser.create = None;
                     browser.created = Some(key);

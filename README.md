@@ -58,6 +58,12 @@ Press `c` in an issue list, on a board or in the backlog, including an empty vie
 
 In a single active or future sprint, the form can prefill its ID when the project matches and the issue type exposes a writable Sprint field. Check the ID before saving. Combined sprint views and Backlog leave it blank. Creation sends one request with the selected fields. The CLI displays the new key even if the current filter excludes the issue.
 
+### Find field values
+
+Press Ctrl+Space in a choice field during creation, **Edit fields** or a transition. Type to filter, use ↑/↓ to highlight a result and press Enter to choose it. For multiple values, press Tab to toggle each result, then Enter to apply the selection to the draft. Esc closes the picker and keeps the previous value. Ctrl+S submits the form.
+
+Choose a project before searching for its issue types. The picker uses Jira's allowed values for priorities, components, versions and custom choices. It can also search users and load project or board data when Jira omits the list. Outside a board, sprint suggestions depend on Jira's JQL autocomplete. If a result is missing, enter its ID directly. Separate multiple IDs with commas. Use account IDs on Cloud and usernames on Data Center.
+
 ### Issue actions
 
 Select an issue on a board, in a list or in the backlog. Press `a` or right-click the issue to open its menu. Press Ctrl+P and type part of a command name to filter the same actions. Use ↑/↓ and Enter or click a command.
@@ -65,6 +71,7 @@ Select an issue on a board, in a list or in the backlog. Press `a` or right-clic
 | Command | Behavior |
 | --- | --- |
 | View issue | Show the loaded fields in the details view. |
+| Edit fields | Change editable choice fields. The CLI checks for conflicts and sends only changed fields. |
 | Edit issue | Edit the summary and Markdown description. Use Tab to switch fields. |
 | Move / transition | Choose a destination column or, without board columns, a workflow transition. |
 | Assign issue | Search eligible users, enter an identifier, press F2 to assign to yourself or F3 to unassign. |

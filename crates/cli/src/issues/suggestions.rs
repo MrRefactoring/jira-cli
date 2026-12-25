@@ -1,10 +1,20 @@
 use super::{Profile, Result};
-use jira_rs_cli_tui::{Catalog, Lookup, Response, Suggestion};
+use jira_rs_cli_tui::{Catalog, Lookup, Response, Source, Suggestion};
+use serde_json::Value;
 
 pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Response> {
     let client = profile.client(&profile.deployment)?;
     let dc = profile.deployment == "dc";
+    let request = match request {
+        Lookup::Choices(Source::Sprints(None), prefix) => Lookup::Values(jira_rs_cli_tui::Values {
+            field: "sprint".into(),
+            predicate: None,
+            prefix,
+        }),
+        other => other,
+    };
     Ok(match request {
+        Lookup::Choices(source, query) => Response::Values(choices(profile, source, query).await?),
         Lookup::Assignees { key, query } => {
             if profile.read_only || !super::valid_identifier(&key) {
                 return Err("Cannot search assignees".into());
@@ -143,4 +153,158 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
             )
         }
     })
+}
+
+async fn choices(p: &Profile, source: Source, q: String) -> Result<Vec<Suggestion>> {
+    let client = p.client(&p.deployment)?;
+    let dc = p.deployment == "dc";
+    let server = jira::server::ServerClient::new(client.clone());
+    let cloud = jira::cloud::CloudClient::new(client);
+    let mut key = "id";
+    let rows = match source {
+        Source::Projects => {
+            key = "key";
+            if dc {
+                if q.is_empty() {
+                    server.projects().search_projects().send_raw().await?
+                } else {
+                    server
+                        .projects()
+                        .get_projects_picker()
+                        .query(q)
+                        .max_results(100)
+                        .send_raw()
+                        .await?["projects"]
+                        .take()
+                }
+            } else {
+                let mut req = cloud
+                    .projects()
+                    .search_projects()
+                    .start_at(0)
+                    .max_results(50);
+                if !q.is_empty() {
+                    req = req.query(q)
+                }
+                req.send_raw().await?["values"].take()
+            }
+        }
+        Source::Types(project) => {
+            if !super::valid_identifier(&project) {
+                return Err("Invalid project".into());
+            }
+            Value::Array(super::metadata::create(p, &project, None).await?)
+        }
+        Source::Users | Source::Assignees(_) => {
+            key = if dc { "name" } else { "accountId" };
+            if let Source::Assignees(project) = source {
+                if dc {
+                    server
+                        .user_search()
+                        .find_assignable_users()
+                        .project(project)
+                        .username(q)
+                        .max_results(20)
+                        .send_raw()
+                        .await?
+                } else {
+                    cloud
+                        .user_search()
+                        .find_assignable_users()
+                        .project(project)
+                        .query(q)
+                        .max_results(20)
+                        .send_raw()
+                        .await?
+                }
+            } else if dc {
+                server
+                    .user_search()
+                    .find_users()
+                    .username(q)
+                    .max_results(20)
+                    .send_raw()
+                    .await?
+            } else {
+                cloud
+                    .user_search()
+                    .find_users()
+                    .query(q)
+                    .max_results(20)
+                    .send_raw()
+                    .await?
+            }
+        }
+        Source::Components(project) => {
+            if dc {
+                server
+                    .project_components()
+                    .get_project_components(project)
+                    .send_raw()
+                    .await?
+            } else {
+                cloud
+                    .project_components()
+                    .get_project_components(project)
+                    .send_raw()
+                    .await?
+            }
+        }
+        Source::Versions(project) => {
+            if dc {
+                server
+                    .project_versions()
+                    .get_project_versions(project)
+                    .send_raw()
+                    .await?
+            } else {
+                cloud
+                    .project_versions()
+                    .get_project_versions(project)
+                    .send_raw()
+                    .await?
+            }
+        }
+        Source::Priorities => {
+            if dc {
+                server
+                    .issue_priorities()
+                    .get_priorities()
+                    .send_raw()
+                    .await?
+            } else {
+                cloud
+                    .issue_priorities()
+                    .search_priorities()
+                    .send_raw()
+                    .await?["values"]
+                    .take()
+            }
+        }
+        Source::Sprints(Some(board)) => Value::Array(
+            super::board::sprint_rows(p, board, "active,future", 0, 50, usize::MAX).await?,
+        ),
+        Source::Sprints(None) => unreachable!(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .as_array()
+        .ok_or("Missing choices")?
+        .iter()
+        .filter_map(|row| {
+            let id = row[key]
+                .as_str()
+                .map(String::from)
+                .or_else(|| row[key].as_i64().map(|v| v.to_string()))?;
+            if row["active"] == false
+                || row["deleted"] == true
+                || id.trim().is_empty()
+                || id.chars().any(char::is_control)
+                || !seen.insert(id.clone())
+            {
+                return None;
+            }
+            Some(Suggestion::new(id, super::prompts::display(row).to_owned()))
+        })
+        .collect())
 }

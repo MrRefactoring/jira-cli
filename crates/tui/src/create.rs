@@ -17,11 +17,14 @@ pub enum CreateRequest {
 pub enum CreateReply {
     Page(CreatePage),
     Created(String),
+    Updated,
     Error(String, bool),
 }
 
 #[derive(Clone, Default)]
 pub struct CreateField {
+    pub meta: serde_json::Value,
+    pub initial: String,
     pub key: String,
     pub name: String,
     pub value: String,
@@ -33,6 +36,7 @@ pub struct CreateField {
 
 #[derive(Clone, Default)]
 pub struct CreatePage {
+    pub edit: Option<(String, String, serde_json::Value)>,
     pub project: String,
     pub kind: Option<String>,
     pub sprint: Option<i64>,
@@ -92,6 +96,26 @@ impl Dialog {
         self.blocked = blocked;
     }
 
+    pub fn picker(&self, board: Option<i64>, dc: bool) -> Option<super::picker::Picker> {
+        if self.blocked {
+            return None;
+        }
+        let f = &self.page.fields[self.index];
+        let project = if self.setup() {
+            self.page.fields[0].value.trim()
+        } else {
+            &self.page.project
+        };
+        super::picker::Picker::new(&f.key, &f.meta, &f.value, project, board, dc)
+    }
+    pub fn pick(&mut self, value: String) {
+        self.cursor = value.len();
+        self.page.fields[self.index].value = value;
+        self.error.clear();
+    }
+    fn setup(&self) -> bool {
+        self.page.kind.is_none() && self.page.edit.is_none()
+    }
     fn count(&self) -> usize {
         self.page
             .fields
@@ -112,16 +136,15 @@ impl Dialog {
         }
         self.error.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let setup = self.page.kind.is_none();
+        let setup = self.setup();
         if (ctrl && key.code == Char('s'))
             || (setup && key.code == Enter && !self.page.fields[self.index].multiline)
         {
-            if let Some(i) = self
-                .page
-                .fields
-                .iter()
-                .position(|f| f.required && f.value.trim().is_empty())
-            {
+            if let Some(i) = self.page.fields.iter().position(|f| {
+                f.required
+                    && f.value.trim().is_empty()
+                    && (self.page.edit.is_none() || f.initial != f.value)
+            }) {
                 self.focus(i);
                 self.error = format!("Enter {}.", self.page.fields[i].name);
                 return Action::Stay;
@@ -130,7 +153,7 @@ impl Dialog {
         }
         let count = self.count();
         match key.code {
-            F(2) if !setup => {
+            F(2) if !setup && self.page.edit.is_none() => {
                 self.expanded = !self.expanded;
                 if self.index >= self.count() {
                     self.focus(0);
@@ -159,7 +182,9 @@ impl Dialog {
         let w = area.width.min(86);
         let h = area.height.min(23);
         let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-        let title = if let Some(kind) = &self.page.kind {
+        let title = if let Some((key, _, _)) = &self.page.edit {
+            format!(" Edit fields · {} ", clean(key))
+        } else if let Some(kind) = &self.page.kind {
             format!(
                 " Create issue · {} · type {} ",
                 clean(&self.page.project),
@@ -209,7 +234,16 @@ impl Dialog {
             input,
         );
         frame.render_widget(
-            Paragraph::new(clean(&field.hint)).wrap(Wrap { trim: false }),
+            Paragraph::new(
+                if super::selectable(&field.key, &field.meta)
+                    || matches!(field.key.as_str(), "project" | "kind")
+                {
+                    format!("Ctrl+Space Find · {}", clean(&field.hint))
+                } else {
+                    clean(&field.hint)
+                },
+            )
+            .wrap(Wrap { trim: false }),
             hint,
         );
         let status = if self.error.is_empty() {
@@ -220,7 +254,9 @@ impl Dialog {
         frame.render_widget(Paragraph::new(status).wrap(Wrap { trim: false }), message);
         let help = if self.blocked {
             "Esc Close"
-        } else if self.page.kind.is_none() {
+        } else if self.page.edit.is_some() {
+            "Ctrl+S Save   Tab Next   Ctrl+U Clear   Esc Cancel"
+        } else if self.setup() {
             "Ctrl+S Load fields   Tab Next   Ctrl+U Clear   Esc Cancel"
         } else if self.expanded {
             "Ctrl+S Create   F2 Collapse   Tab Next   Esc Cancel"

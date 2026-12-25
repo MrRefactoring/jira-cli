@@ -19,6 +19,7 @@ pub struct Values {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
+    Choices(super::Source, String),
     Assignees { key: String, query: String },
     Catalog,
     Values(Values),
@@ -27,7 +28,7 @@ pub enum Lookup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
     pub(super) value: String,
-    label: Option<String>,
+    pub(super) label: Option<String>,
 }
 
 impl Suggestion {
@@ -202,7 +203,7 @@ impl Hints {
 
     pub fn receive(&mut self, request: Lookup, response: Option<Response>) {
         match request {
-            Lookup::Assignees { .. } => return,
+            Lookup::Assignees { .. } | Lookup::Choices(..) => return,
             Lookup::Catalog => {
                 self.catalog = Some(match response {
                     Some(Response::Catalog(c)) => c,

@@ -4,7 +4,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, Clear, List, ListState, Paragraph, Wrap},
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 pub struct CardMove {
     pub key: String,
@@ -26,16 +26,13 @@ struct Field {
 }
 
 impl Field {
-    fn value(&self) -> Option<Value> {
+    fn value(&self, dc: bool) -> Option<Value> {
         let input = self.input.trim();
         if input.is_empty() {
             return None;
         }
-        if let Some(options) = self.schema["allowedValues"].as_array() {
-            return options
-                .iter()
-                .find(|item| item["id"] == input)
-                .map(|_| json!({"id":input}));
+        if super::selectable(&self.id, &self.schema) {
+            return super::choice_value(&self.id, &self.schema, input, dc);
         }
         match self.schema["schema"]["type"].as_str()? {
             "string" => Some(Value::String(self.input.clone())),
@@ -45,6 +42,13 @@ impl Field {
     }
 
     fn hint(&self) -> String {
+        if super::selectable(&self.id, &self.schema)
+            && self.schema["allowedValues"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+        {
+            return "Ctrl+Space Find or enter ID".into();
+        }
         if let Some(options) = self.schema["allowedValues"].as_array() {
             let options = options
                 .iter()
@@ -54,7 +58,7 @@ impl Field {
                 })
                 .collect::<Vec<_>>();
             if !options.is_empty() {
-                return format!("Enter ID: {}", options.join(", "));
+                return format!("Enter ID: {} · Ctrl+Space Find", options.join(", "));
             }
         } else {
             match self.schema["schema"]["type"].as_str() {
@@ -239,7 +243,25 @@ impl Dialog {
         self.review = true;
     }
 
-    pub(super) fn key(&mut self, key: KeyEvent) -> Action {
+    pub fn picker(&self, board: Option<i64>, dc: bool) -> Option<super::picker::Picker> {
+        if self.blocked.is_some() {
+            return None;
+        }
+        let f = self.fields.get(self.focus)?;
+        super::picker::Picker::new(
+            &f.id,
+            &f.schema,
+            &f.input,
+            self.key.rsplit_once('-')?.0,
+            board,
+            dc,
+        )
+    }
+    pub fn pick(&mut self, value: String) {
+        self.fields[self.focus].input = value;
+        self.invalid = false;
+    }
+    pub(super) fn key(&mut self, key: KeyEvent, dc: bool) -> Action {
         use KeyCode::*;
         if self.blocked.is_some() {
             return Action::Stay;
@@ -254,7 +276,7 @@ impl Dialog {
         } else if key.code == Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
             let mut fields = Map::new();
             for (i, field) in self.fields.iter().enumerate() {
-                let Some(value) = field.value() else {
+                let Some(value) = field.value(dc) else {
                     self.invalid = true;
                     self.focus = i;
                     return Action::Stay;

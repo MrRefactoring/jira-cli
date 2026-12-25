@@ -62,7 +62,7 @@ pub(super) async fn create(p: &Profile, project: &str, kind: &str) -> Result<(St
     Ok((id, Value::Object(fields)))
 }
 
-async fn edit(p: &Profile, key: &str) -> Result<Value> {
+pub(super) async fn edit(p: &Profile, key: &str) -> Result<Value> {
     if !valid_identifier(key) {
         return Err("Expected a Jira issue key or ID".into());
     }

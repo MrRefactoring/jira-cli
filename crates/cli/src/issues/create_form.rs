@@ -96,13 +96,14 @@ async fn setup(
             |s| format!("Current sprint #{s}. Check the Sprint field before creating."),
         ),
         kind: None,
+        edit: None,
     }
 }
 
 fn kind(field: &Value) -> &str {
     field["schema"]["type"].as_str().unwrap_or("")
 }
-fn sprint_field(field: &Value) -> bool {
+pub(super) fn sprint_field(field: &Value) -> bool {
     field["schema"]["custom"] == "com.pyxis.greenhopper.jira:gh-sprint"
 }
 fn markdown(id: &str, field: &Value) -> bool {
@@ -147,7 +148,11 @@ fn hint(id: &str, field: &Value) -> String {
         ("summary", _) => "Short summary",
         ("parent", _) => "Parent issue key",
         ("labels", _) => "Comma-separated labels",
-        ("priority", _) => "Priority name",
+        ("priority", _) => "Priority name or ID",
+        _ if jira_rs_cli_tui::multiple(field) && jira_rs_cli_tui::selectable(id, field) => {
+            "Comma-separated IDs"
+        }
+        _ if jira_rs_cli_tui::selectable(id, field) && kind(field) != "user" => "Enter ID",
         (_, "user") => "Cloud account ID or Data Center username",
         (_, t @ ("number" | "integer" | "string" | "boolean" | "date" | "datetime" | "option")) => {
             t
@@ -157,7 +162,7 @@ fn hint(id: &str, field: &Value) -> String {
     .into()
 }
 
-async fn sprint_open(p: &Profile, id: i64) -> bool {
+pub(super) async fn sprint_open(p: &Profile, id: i64) -> bool {
     let Ok(client) = p.client(&p.deployment) else {
         return false;
     };
@@ -296,6 +301,8 @@ async fn prepare(cli: &Cli, p: &Profile, setup: CreatePage) -> Result<CreatePage
         };
         fields.push(CreateField {
             key: key.clone(),
+            meta: field.clone(),
+            initial: String::new(),
             name: field["name"].as_str().unwrap_or(key).into(),
             required: needed,
             extra: !needed && key != "description" && value.is_empty(),
@@ -315,6 +322,7 @@ async fn prepare(cli: &Cli, p: &Profile, setup: CreatePage) -> Result<CreatePage
     Ok(CreatePage {
         project: project.into(),
         kind: Some(id.into()),
+        edit: None,
         fields,
         note,
         sprint,
@@ -327,44 +335,22 @@ fn value(input: &CreateField, field: &Value, dc: bool) -> Option<Value> {
     if id == "summary" {
         return Some(json!(raw));
     }
-    if sprint_field(field) {
-        return Some(json!(raw.parse::<i64>().ok().filter(|v| *v > 0)?));
-    }
     if markdown(id, field) {
         return Format::Markdown.convert(&input.value, dc).ok();
     }
-    if let Some(choices) = options(field) {
-        let resolve = |s: &str| {
-            let mut matching = choices
-                .iter()
-                .filter(|v| v["id"] == s || prompts::display(v).eq_ignore_ascii_case(s));
-            let item = matching.next()?;
-            if matching.next().is_some() {
-                return None;
-            }
-            prompts::reference(item).ok()
-        };
-        return if kind(field) == "array" {
-            Some(Value::Array(
-                raw.split(',')
-                    .map(|s| resolve(s.trim()))
-                    .collect::<Option<_>>()?,
-            ))
-        } else {
-            resolve(raw)
-        };
+    if jira_rs_cli_tui::selectable(id, field) {
+        return jira_rs_cli_tui::choice_value(id, field, raw, dc);
     }
     Some(match (id, kind(field)) {
         ("parent", _) => json!({"key":raw}),
-        ("priority", _) => json!({"name":raw}),
+
         ("labels", _) => json!(
             raw.split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
         ),
-        (_, "user") if dc => json!({"name":raw}),
-        (_, "user") => json!({"accountId":raw}),
+
         (_, "string" | "date" | "datetime") => json!(raw),
         (_, "option") => json!({"value":raw}),
         (_, "number") => Value::Number(raw.parse().ok()?),
@@ -457,6 +443,9 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: CreateRequest) -> Creat
         } => Ok(CreateReply::Page(
             setup(cli, p, project, board, sprint).await,
         )),
+        CreateRequest::Continue(page) if page.edit.is_some() => {
+            super::issue_actions::save_fields(cli, p, page).await
+        }
         CreateRequest::Continue(page) if page.kind.is_none() => {
             prepare(cli, p, page).await.map(CreateReply::Page)
         }

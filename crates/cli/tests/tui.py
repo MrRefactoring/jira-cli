@@ -177,9 +177,32 @@ class Jira(BaseHTTPRequestHandler):
             assert parse_qs(url.query)["fields"] == ["sprint"]
             requests.append((url.path, None))
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"sprint": server.membership}})
+        if url.path.endswith("/issue/DEV-1/editmeta"):
+            requests.append((url.path, None))
+            return self.reply({"fields": {
+                "components": {"name": "Components", "schema": {"type": "array", "items": "component"},
+                               "operations": ["set"], "allowedValues": [{"id": "41", "name": "API"},
+                                                                         {"id": "42", "name": "UI"}]},
+                "customfield_12": {"name": "Sprint", "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}},
+                "fixVersions": {"name": "Release", "schema": {"type": "array", "items": "version"}},
+                "priority": {"name": "Priority", "schema": {"type": "priority"}},
+                "reporter": {"name": "Reporter", "schema": {"type": "user"}},
+            }})
+        if url.path.endswith("/project/DEV/versions"):
+            return self.reply([{"id": "91", "name": "Milestone"}])
+        if url.path.endswith(("/priority/search", "/priority")):
+            priorities = [{"id": "4", "name": "Urgent"}]
+            return self.reply({"values": priorities} if server.deployment == "cloud" else priorities)
+        if url.path.endswith("/user/search"):
+            params = parse_qs(url.query)
+            cloud = server.deployment == "cloud"
+            assert params["query" if cloud else "username"] == ["alex"], params
+            return self.reply([{"accountId" if cloud else "name": "alex-id", "displayName": "Alex"}])
         if url.path.endswith("/issue/DEV-1"):
             requests.append((url.path, None))
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source},
+                               "components": [{"id": server.component}], "reporter": None,
+                               "customfield_12": None, "fixVersions": [], "priority": None,
                                "summary": server.summary, "assignee": server.assignee, "description": None}})
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
@@ -219,6 +242,7 @@ class Jira(BaseHTTPRequestHandler):
             state, = parse_qs(url.query)["state"]
             requests.append((url.path, state))
             values = {
+                "active,future": [{"id": 31, "name": "Planning", "state": "future"}],
                 "active": [{"id": sid, "name": f"Week {sid}", "state": state} for sid in server.sprints],
                 "future": [{"id": 31, "name": "Planning", "state": state}],
                 "closed": [{"id": 10, "name": "Finished", "state": state}],
@@ -587,6 +611,8 @@ def navigation(binary, deployment, width):
     server.kind = "kanban"
     server.summary = "Alpha"
     server.assignee = None
+    server.component = "41"
+    server.future_name = "Planning"
     server.single = False
     server.source = "1"
     endpoint = "/rest/api/" + ("3" if deployment == "cloud" else "2") + "/issue/DEV-1/transitions"
@@ -706,6 +732,45 @@ def navigation(binary, deployment, width):
                     writes.clear()
                     move_key(b"\x1b")
                     move_key(b"1")
+                    palette(b"edit fields")
+                    move_key(b"\x00")
+                    move_key(b"u")
+                    move_key(b"\t")
+                    move_key(b"\x1b")
+                    move_key(b"\x00")
+                    move_key(b"u")
+                    move_key(b"\t")
+                    move_key(b"\r")
+                    server.component = "43"
+                    output = move_key(b"\x13")
+                    assert not writes and b"changed" in output, output
+                    move_key(b"\x1b")
+                    server.component = "41"
+                    palette(b"edit fields")
+                    move_key(b"\x00")
+                    move_key(b"u")
+                    move_key(b"\t")
+                    move_key(b"\r")
+                    for name in (b"Planning", b"Milestone", b"Urgent"):
+                        move_key(b"\t")
+                        move_key(b"\x00")
+                        until(master, name)
+                        if name == b"Milestone":
+                            move_key(b"\t")
+                        move_key(b"\r")
+                    move_key(b"\t")
+                    move_key(b"\x00")
+                    for char in b"alex":
+                        move_key(bytes([char]))
+                    until(master, b"alex-id")
+                    move_key(b"\r")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes == [(endpoint.removesuffix("/transitions"), {"fields": {
+                        "components": [{"id": "41"}, {"id": "42"}], "customfield_12": 31,
+                        "fixVersions": [{"id": "91"}], "priority": {"id": "4"},
+                        "reporter": {"accountId" if deployment == "cloud" else "name": "alex-id"}}})], writes
+                    writes.clear()
                     palette(b"edit")
                     move_key(b"!")
                     server.summary = "Changed"
@@ -864,7 +929,9 @@ def navigation(binary, deployment, width):
                     assert not writes and not requests
                     move_key(b"5")
                     move_key(b"\t")
-                    move_key(b"9")
+                    move_key(b"\x00")
+                    move_key(b"p")
+                    move_key(b"\r")
                     output = move_key(b"\x13")
                     assert writes == [(endpoint, {"transition": {"id": "12"}, "fields": {"customfield_10": 5, "customfield_11": {"id": "9"}}})], (writes, requests, output)
                     assert requests[-1][0] == board_path + "/issue", requests
@@ -970,11 +1037,15 @@ def navigation(binary, deployment, width):
                 server.projects = ["DEV"]
                 output = command(b"c")
                 assert b"DEV" in output and b"Setup" in output, output
-                output = command(b"\r")
+                command(b"\x00needle")
+                until(master, b"Found")
+                command(b"\x1b\t\x00")
+                until(master, b"Task")
+                output = command(b"\r\r")
                 assert b"Points" in output and b"Priority" not in output and requests[-1][1] == "startAt=4", output
                 output = command(b"Demo\x13")
                 assert b"Points" in output and not writes
-                command(b"5\tWest")
+                command(b"5\t\x00wes\r")
                 os.write(master, b"\x1bOQ")
                 output = until(master, b"\x1b[?25l")
                 assert b"Priority" in output, output

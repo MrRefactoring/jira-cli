@@ -12,6 +12,7 @@ use std::time::Duration;
 pub enum IssueAction {
     View,
     Edit,
+    Fields,
     Move,
     Before,
     After,
@@ -30,6 +31,7 @@ impl IssueAction {
         match self {
             View => "View issue",
             Edit => "Edit issue",
+            Fields => "Edit fields",
             Move => "Move / transition",
             Before => "Move before",
             After => "Move after",
@@ -46,7 +48,7 @@ impl IssueAction {
     pub fn writes(self) -> bool {
         matches!(
             self,
-            Edit | Move | Before | After | ToSprint(_) | ToBacklog | Assign | Comment
+            Edit | Fields | Move | Before | After | ToSprint(_) | ToBacklog | Assign | Comment
         )
     }
 }
@@ -54,6 +56,7 @@ impl IssueAction {
 #[derive(Clone, Default)]
 pub struct IssueForm {
     pub original: Value,
+    pub fields: Vec<super::CreateField>,
     pub text: String,
     pub description: String,
     pub unassign: bool,
@@ -69,6 +72,7 @@ pub struct IssueRequest {
 }
 
 pub enum IssueReply {
+    Fields(super::CreatePage),
     Destinations(Vec<super::SprintRef>, Vec<super::SprintRef>),
     Message(&'static str),
     Form(IssueForm),
@@ -126,7 +130,7 @@ impl Browser {
         {
             commands.extend([ToSprint(board.request.id), ToBacklog]);
         }
-        commands.extend([Assign, Comment, CopyKey, CopyLink, Open]);
+        commands.extend([Assign, Comment, CopyKey, CopyLink, Open, Fields]);
         self.issue_menu = Some(Menu {
             assignees: Assignees::default(),
             commands: commands
