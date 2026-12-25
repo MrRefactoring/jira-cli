@@ -98,6 +98,7 @@ pub(super) struct Menu {
     rect: Rect,
     pub(super) request: IssueRequest,
     description: bool,
+    preview: super::markdown::Preview,
     cursor: usize,
     error: Option<&'static str>,
     blocked: bool,
@@ -149,6 +150,7 @@ impl Browser {
                 transfer: None,
             },
             description: false,
+            preview: Default::default(),
             cursor: 0,
             error: None,
             blocked: false,
@@ -276,6 +278,21 @@ impl Menu {
         self.blocked = blocked;
     }
 
+    pub fn markdown(&mut self) -> Option<super::markdown::Draft<'_>> {
+        if self.blocked || !(self.description || self.request.action == Comment) {
+            return None;
+        }
+        let form = self.request.form.as_mut()?;
+        Some(super::markdown::Draft {
+            text: if self.description {
+                &mut form.description
+            } else {
+                &mut form.text
+            },
+            cursor: &mut self.cursor,
+            preview: &mut self.preview,
+        })
+    }
     fn edit(&mut self, key: KeyEvent) -> Action {
         use KeyCode::*;
         if self.blocked {
@@ -317,6 +334,7 @@ impl Menu {
             }
         }
         if matches!(key.code, Tab | BackTab) && self.request.action == Edit {
+            self.preview = Default::default();
             self.description = !self.description;
             self.cursor = if self.description {
                 form.description.len()
@@ -350,8 +368,17 @@ impl Menu {
     pub(super) fn draw(&mut self, frame: &mut Frame, dc: bool) {
         let area = frame.area();
         let form = self.request.form.as_ref();
-        let w = area.width.min(if form.is_some() { 80 } else { 48 });
-        let h = area.height.min(if form.is_some() {
+        let md = form.is_some() && (self.description || self.request.action == Comment);
+        let w = area.width.min(if md {
+            154
+        } else if form.is_some() {
+            80
+        } else {
+            48
+        });
+        let h = area.height.min(if md {
+            32
+        } else if form.is_some() {
             18
         } else {
             self.commands.len() as u16 + 4 + u16::from(self.query.is_some())
@@ -446,12 +473,11 @@ impl Menu {
                 Edit => "Description (Markdown) · Tab for summary",
                 _ => "Comment (Markdown)",
             };
-            let mut text = if self.description {
-                form.description.clone()
+            let text = if self.description {
+                &form.description
             } else {
-                form.text.clone()
+                &form.text
             };
-            text.insert(self.cursor, '▏');
             let [header, content, error] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Fill(1),
@@ -459,21 +485,11 @@ impl Menu {
             ])
             .areas(body);
             frame.render_widget(Paragraph::new(heading).cyan(), header);
-            let lines = text
-                .split('\n')
-                .map(|s| Line::from(clean(s)))
-                .collect::<Vec<_>>();
-            let width = usize::from(content.width.max(1));
-            let cursor_line = text[..self.cursor]
-                .split('\n')
-                .map(|s| Line::from(s).width() / width + 1)
-                .sum::<usize>();
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .scroll((cursor_line.saturating_sub(content.height.into()) as u16, 0)),
-                content,
-            );
+            if md {
+                self.preview.draw(frame, content, text, self.cursor)
+            } else {
+                super::markdown::input(frame, content, text, self.cursor)
+            }
             frame.render_widget(
                 Paragraph::new(self.error.unwrap_or(""))
                     .red()
@@ -482,6 +498,8 @@ impl Menu {
             );
             if self.blocked {
                 "Esc Close"
+            } else if md {
+                self.preview.hint()
             } else {
                 "Ctrl+S Save   Ctrl+U Clear   Esc Cancel"
             }

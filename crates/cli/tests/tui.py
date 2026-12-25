@@ -619,6 +619,18 @@ def navigation(binary, deployment, width):
     tools = Path(home, "tools")
     tools.mkdir(exist_ok=True)
     env["PATH"] = str(tools)
+    env["VISUAL"] = 'draft-editor "test mode"'
+    env["EDITOR"] = "unused"
+    editor = tools / "draft-editor"
+    editor.write_text("""#!/bin/sh
+[ "$1" = "test mode" ] || exit 1
+case "$(/bin/cat "$2")" in
+  X) printf Edited > "$2" ;;
+  Y) printf Lost > "$2"; exit 1 ;;
+  *) exit 1 ;;
+esac
+""")
+    editor.chmod(0o700)
     env["TEST_COPY"] = str(tools / "copied")
     env["TEST_OPEN"] = str(tools / "opened")
     for name in ("open", "xdg-open", "pbcopy", "xclip", "wl-copy"):
@@ -782,13 +794,16 @@ def navigation(binary, deployment, width):
                     move_key(b"!")
                     move_key(b"\t")
                     move_key(b"X")
+                    output = move_key(b"\x05")
+                    assert b"Edited" in output and b"\x1b[?1049l" in output, output
+                    assert output.count(b"Edited") == (2 if width >= 104 else 1), output
                     assert not writes
                     output = move_key(b"\x13")
                     assert len(writes) == 1 and writes[0][0] == issue_path, (writes, output)
                     fields = writes.pop()[1]["fields"]
                     assert fields["summary"] == "Alpha!"
                     desc = fields["description"]
-                    assert (desc["content"][0]["content"][0]["text"] if deployment == "cloud" else desc.strip()) == "X", desc
+                    assert (desc["content"][0]["content"][0]["text"] if deployment == "cloud" else desc.strip()) == "Edited", desc
                     palette(b"assign")
                     move_key(b"u")
                     output = move_key(b"\x13")
@@ -848,6 +863,17 @@ def navigation(binary, deployment, width):
                     assert writes == [(issue_path + "/assignee", {user: "zz"})], writes
                     writes.clear()
                     palette(b"comment")
+                    move_key(b"Y")
+                    output = move_key(b"\x05")
+                    assert b"unchanged" in output and not writes, output
+                    for char in b"\x15**Bold**":
+                        move_key(bytes([char]))
+                    output = move_key(b"\x1bOS")
+                    assert b"Bold" in output and b"**Bold**" not in output, output
+                    move_key(b"\x13")
+                    assert not writes
+                    move_key(b"\x1bOS")
+                    move_key(b"\x15")
                     move_key(b"Y")
                     output = move_key(b"\x13")
                     assert len(writes) == 1 and writes[0][0] == issue_path + "/comment", (writes, output)
@@ -1045,7 +1071,11 @@ def navigation(binary, deployment, width):
                 assert b"Points" in output and b"Priority" not in output and requests[-1][1] == "startAt=4", output
                 output = command(b"Demo\x13")
                 assert b"Points" in output and not writes
-                command(b"5\t\x00wes\r")
+                command(b"5\t\x00wes\r\t# Title")
+                os.write(master, b"\x1bOS")
+                output = until(master, b"\x1b[?25l")
+                assert b"Title" in output and not writes, output
+                command(b"\x1b\x15\t")
                 os.write(master, b"\x1bOQ")
                 output = until(master, b"\x1b[?25l")
                 assert b"Priority" in output, output

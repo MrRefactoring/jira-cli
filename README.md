@@ -58,6 +58,12 @@ Press `c` in an issue list, on a board or in the backlog, including an empty vie
 
 In a single active or future sprint, the form can prefill its ID when the project matches and the issue type exposes a writable Sprint field. Check the ID before saving. Combined sprint views and Backlog leave it blank. Creation sends one request with the selected fields. The CLI displays the new key even if the current filter excludes the issue.
 
+### Preview and edit Markdown
+
+When creating an issue, editing its description or adding a comment, the TUI shows a live preview next to the Markdown source in terminals at least 104 columns wide. In smaller terminals the source fills the pane. Press F4 at either width for a read-only preview. Use ↑/↓ or Page Up/Page Down to scroll. F4 or Esc returns to editing. The preview renders Markdown locally. Jira can display the submitted content differently.
+
+Press Ctrl+E to edit the current field in a temporary Markdown file. The CLI uses `VISUAL`, then `EDITOR`. Use a command that waits for the file to close, such as `code --wait`. A successful exit updates the draft. If the editor fails, the original text stays in the form. Review the draft and press Ctrl+S to submit.
+
 ### Find field values
 
 Press Ctrl+Space in a choice field during creation, **Edit fields** or a transition. Type to filter, use ↑/↓ to highlight a result and press Enter to choose it. For multiple values, press Tab to toggle each result, then Enter to apply the selection to the draft. Esc closes the picker and keeps the previous value. Ctrl+S submits the form.

@@ -2,6 +2,7 @@ mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
 mod create;
+mod markdown;
 mod picker;
 pub use picker::{Source, choice_id, choice_value, multiple, selectable};
 mod drag;
@@ -570,6 +571,12 @@ impl Browser {
         Action::Stay
     }
 
+    fn markdown(&mut self) -> Option<markdown::Draft<'_>> {
+        if let Some(form) = &mut self.create {
+            return form.markdown();
+        }
+        self.issue_menu.as_mut()?.markdown()
+    }
     fn key(&mut self, key: KeyEvent) -> Action {
         use KeyCode::*;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -578,6 +585,11 @@ impl Browser {
         }
         self.feedback = None;
         self.created = None;
+        if let Some(mut draft) = self.markdown()
+            && let Some(action) = draft.key(key)
+        {
+            return action;
+        }
         if self.pick_key(key) {
             return Action::Stay;
         }
@@ -736,6 +748,7 @@ impl Browser {
 }
 
 enum Action {
+    Editor,
     Stay,
     Quit,
     Reset,
@@ -760,12 +773,19 @@ struct Screen {
 }
 impl Drop for Screen {
     fn drop(&mut self) {
+        self.leave()
+    }
+}
+impl Screen {
+    fn leave(&mut self) {
         if self.mouse {
             let _ = std::io::stdout().execute(DisableMouseCapture);
         }
         if self.enhanced {
             let _ = std::io::stdout().execute(PopKeyboardEnhancementFlags);
         }
+        self.mouse = false;
+        self.enhanced = false;
         ratatui::restore();
     }
 }
@@ -986,6 +1006,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         let mut saved = false;
         match action {
             Action::Stay => {}
+            Action::Editor => {
+                if let Some(mut draft) = browser.markdown() {
+                    draft.external(&mut terminal, &mut screen)?;
+                }
+            }
             Action::Transitions(key, target) => match (start.transitions)(key).await {
                 Ok(rows) => {
                     if let Some(drag) = &mut browser.drag {

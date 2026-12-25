@@ -49,6 +49,7 @@ pub(super) struct Dialog {
     index: usize,
     cursor: usize,
     expanded: bool,
+    preview: super::markdown::Preview,
     error: String,
     blocked: bool,
 }
@@ -87,6 +88,7 @@ impl Dialog {
             index: 0,
             cursor,
             expanded: false,
+            preview: Default::default(),
             error: String::new(),
             blocked: false,
         }
@@ -96,6 +98,19 @@ impl Dialog {
         self.blocked = blocked;
     }
 
+    fn is_markdown(&self) -> bool {
+        !self.setup() && self.page.fields[self.index].multiline
+    }
+    pub fn markdown(&mut self) -> Option<super::markdown::Draft<'_>> {
+        if self.blocked || !self.is_markdown() {
+            return None;
+        }
+        Some(super::markdown::Draft {
+            text: &mut self.page.fields[self.index].value,
+            cursor: &mut self.cursor,
+            preview: &mut self.preview,
+        })
+    }
     pub fn picker(&self, board: Option<i64>, dc: bool) -> Option<super::picker::Picker> {
         if self.blocked {
             return None;
@@ -125,6 +140,7 @@ impl Dialog {
     }
 
     fn focus(&mut self, index: usize) {
+        self.preview = Default::default();
         self.index = index;
         self.cursor = self.page.fields[index].value.len();
     }
@@ -177,10 +193,11 @@ impl Dialog {
         Action::Stay
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
+    pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let w = area.width.min(86);
-        let h = area.height.min(23);
+        let md = self.is_markdown();
+        let w = area.width.min(if md { 154 } else { 86 });
+        let h = area.height.min(if md { 32 } else { 23 });
         let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
         let title = if let Some((key, _, _)) = &self.page.edit {
             format!(" Edit fields · {} ", clean(key))
@@ -198,9 +215,17 @@ impl Dialog {
         frame.render_widget(Clear, rect);
         frame.render_widget(block, rect);
         let [list, input, hint, message, footer] = Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(4),
-            Constraint::Length(3),
+            if md {
+                Constraint::Length(3)
+            } else {
+                Constraint::Fill(1)
+            },
+            if md {
+                Constraint::Fill(1)
+            } else {
+                Constraint::Length(4)
+            },
+            Constraint::Length(if md { 1 } else { 3 }),
             Constraint::Length(2),
             Constraint::Length(1),
         ])
@@ -215,24 +240,11 @@ impl Dialog {
             &mut ListState::default().with_selected(Some(self.index)),
         );
         let field = &self.page.fields[self.index];
-        let mut text = field.value.clone();
-        text.insert(self.cursor, '▏');
-        let width = usize::from(input.width.max(1));
-        let cursor_line = text[..self.cursor]
-            .split('\n')
-            .map(|s| Line::from(s).width() / width + 1)
-            .sum::<usize>();
-        let lines = text
-            .split('\n')
-            .map(|s| Line::from(clean(s)))
-            .collect::<Vec<_>>();
-        frame.render_widget(
-            Paragraph::new(lines)
-                .cyan()
-                .wrap(Wrap { trim: false })
-                .scroll((cursor_line.saturating_sub(input.height.into()) as u16, 0)),
-            input,
-        );
+        if md {
+            self.preview.draw(frame, input, &field.value, self.cursor)
+        } else {
+            super::markdown::input(frame, input, &field.value, self.cursor)
+        }
         frame.render_widget(
             Paragraph::new(
                 if super::selectable(&field.key, &field.meta)
@@ -254,6 +266,8 @@ impl Dialog {
         frame.render_widget(Paragraph::new(status).wrap(Wrap { trim: false }), message);
         let help = if self.blocked {
             "Esc Close"
+        } else if md {
+            self.preview.hint()
         } else if self.page.edit.is_some() {
             "Ctrl+S Save   Tab Next   Ctrl+U Clear   Esc Cancel"
         } else if self.setup() {
