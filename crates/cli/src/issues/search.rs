@@ -192,7 +192,18 @@ impl Search {
                 async |section| super::navigation::load(cli, &p, section).await,
                 open,
                 unavailable.then_some(|| jira_rs_cli_core::screen::forget(&p, &filters)),
-                &search,
+                async |query: String, visual: bool| {
+                    let structured = if visual && !cli.no_config {
+                        visual_filters(&query)
+                    } else {
+                        None
+                    };
+                    let rows = search(query).await?;
+                    if let Some(filters) = structured {
+                        jira_rs_cli_core::screen::save(&p, &filters)?;
+                    }
+                    Ok(rows)
+                },
                 async |query| validate(&p, query).await,
                 |request| super::suggestions::lookup(&p, request),
             )
@@ -356,4 +367,72 @@ async fn validate(p: &Profile, query: String) -> Result<jira_rs_cli_tui::Validat
         Some(messages) if !messages.is_empty() => Validation::Warning(messages.join(" ")),
         _ => Validation::Valid,
     })
+}
+
+#[cfg(feature = "tui")]
+fn visual_filters(query: &str) -> Option<super::Filters> {
+    use jira::jql::parser::{Kind, parse};
+    let tree = parse(query);
+    if !tree.diagnostics().is_empty() {
+        return None;
+    }
+    let mut pending = vec![tree.root()];
+    let mut fields = super::Filters::default();
+    while let Some(node) = pending.pop() {
+        match node.kind {
+            Kind::Query | Kind::And | Kind::Group => pending.extend(&node.children),
+            Kind::Comparison => {
+                let [name, op, value] = node.children.as_slice() else {
+                    return None;
+                };
+                let name = query[name.span.clone()].to_ascii_lowercase();
+                let op = &query[op.span.clone()];
+                let raw = &query[value.span.clone()];
+                if name == "resolution"
+                    && op.eq_ignore_ascii_case("IS")
+                    && raw.eq_ignore_ascii_case("EMPTY")
+                {
+                    fields.unresolved = true;
+                    continue;
+                }
+                if op != "=" {
+                    return None;
+                }
+                let slot = match name.as_str() {
+                    "project" => &mut fields.project,
+                    "issuetype" => &mut fields.kind,
+                    "status" => &mut fields.status,
+                    "assignee" => &mut fields.assignee,
+                    "priority" => &mut fields.priority,
+                    "labels" => &mut fields.label,
+                    _ => return None,
+                };
+                if slot.is_some() {
+                    return None;
+                }
+                let item = if name == "assignee" && raw.eq_ignore_ascii_case("currentUser()") {
+                    "@me".into()
+                } else if value.kind != Kind::Literal
+                    || raw.starts_with('\'')
+                    || raw.eq_ignore_ascii_case("empty")
+                    || raw.eq_ignore_ascii_case("null")
+                {
+                    return None;
+                } else if raw.starts_with('"') {
+                    serde_json::from_str::<String>(raw).ok()?
+                } else {
+                    raw.to_owned()
+                };
+                if item.contains(',')
+                    || item.is_empty()
+                    || (item == "@me" && !raw.eq_ignore_ascii_case("currentUser()"))
+                {
+                    return None;
+                }
+                *slot = Some(item);
+            }
+            _ => return None,
+        }
+    }
+    (fields != super::Filters::default()).then_some(fields)
 }

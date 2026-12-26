@@ -1,0 +1,629 @@
+use super::{
+    Action, Browser, Mode, clean,
+    completion::{Hints, literal},
+    issue_actions::edit_value,
+};
+use jira::jql::parser::{Kind, Node, parse};
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    prelude::*,
+    widgets::{Block, Clear, List, ListState, Paragraph, Wrap},
+};
+use std::ops::Range;
+
+struct Row {
+    span: Range<usize>,
+    core: Range<usize>,
+    parent: Option<usize>,
+    depth: usize,
+    negated: bool,
+    kind: Kind,
+    parts: Vec<String>,
+}
+
+impl Row {
+    fn group(&self) -> bool {
+        matches!(self.kind, Kind::And | Kind::Or)
+    }
+    fn sort(&self) -> bool {
+        self.kind == Kind::SortKey
+    }
+    fn label(&self) -> String {
+        let prefix = "  ".repeat(self.depth);
+        let tag = if self.negated {
+            "NOT "
+        } else if self.sort() {
+            "Sort  "
+        } else {
+            ""
+        };
+        let body = match self.kind {
+            Kind::And => "AND".into(),
+            Kind::Or => "OR".into(),
+            _ => self.parts.join("   "),
+        };
+        format!("{prefix}{tag}{}", clean(&body))
+    }
+}
+
+fn collect(
+    rows: &mut Vec<Row>,
+    source: &str,
+    node: &Node,
+    parent: Option<usize>,
+    depth: usize,
+) -> Option<()> {
+    let span = node.span.clone();
+    let mut node = node;
+    let mut negated = false;
+    while matches!(node.kind, Kind::Not | Kind::Group) {
+        if node.kind == Kind::Not {
+            if negated {
+                return None;
+            }
+            negated = true
+        }
+        node = node.children.first()?;
+    }
+    let parts = match node.kind {
+        Kind::Comparison
+            if node.children.len() == 3 && !matches!(node.children[2].kind, Kind::Predicate) =>
+        {
+            let parts = node
+                .children
+                .iter()
+                .map(|n| source[n.span.clone()].to_owned())
+                .collect::<Vec<_>>();
+            if parts[1].to_ascii_uppercase().starts_with("WAS") {
+                return None;
+            }
+            parts
+        }
+        Kind::And | Kind::Or => vec![],
+        Kind::SortKey => node
+            .children
+            .iter()
+            .map(|n| source[n.span.clone()].to_owned())
+            .collect(),
+        _ => return None,
+    };
+    let index = rows.len();
+    rows.push(Row {
+        span,
+        core: node.span.clone(),
+        kind: node.kind,
+        parent,
+        depth,
+        negated,
+        parts,
+    });
+    if rows[index].group() {
+        for child in &node.children {
+            collect(rows, source, child, Some(index), depth + 1)?
+        }
+    }
+    Some(())
+}
+
+#[derive(Default)]
+pub(super) struct Builder {
+    pub changed: bool,
+    rows: Vec<Row>,
+    order: Option<Range<usize>>,
+    index: usize,
+    edit: Option<Edit>,
+    error: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Replace,
+    Add(bool),
+    Sort,
+}
+
+struct Edit {
+    change: Change,
+    parts: Vec<String>,
+    focus: usize,
+    cursor: usize,
+}
+
+impl Edit {
+    fn new(change: Change, mut parts: Vec<String>) -> Self {
+        if parts.len() == 1 {
+            parts.push(String::new())
+        }
+        let cursor = parts[0].len();
+        Self {
+            change,
+            parts,
+            focus: 0,
+            cursor,
+        }
+    }
+    fn context(&self) -> (String, usize) {
+        let mut prefix = if self.parts.len() == 2 {
+            "ORDER BY ".into()
+        } else {
+            String::new()
+        };
+        for part in &self.parts[..self.focus] {
+            prefix.push_str(part);
+            prefix.push(' ')
+        }
+        let offset = prefix.len();
+        prefix.push_str(&self.parts[self.focus]);
+        (prefix, offset)
+    }
+    fn text(&self) -> Option<String> {
+        let mut parts = self
+            .parts
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .collect::<Vec<_>>();
+        let sort = parts.len() == 2;
+        if parts[0].is_empty() || (!sort && parts.iter().any(String::is_empty)) {
+            return None;
+        }
+        if sort && parts[1].is_empty() {
+            parts.pop();
+        }
+        if !sort
+            && matches!(
+                parts[1].as_str(),
+                "=" | "!=" | "~" | "!~" | ">" | "<" | ">=" | "<="
+            )
+            && !parts[2].starts_with(['\'', '"'])
+            && !parts[2].contains(['(', ')'])
+        {
+            parts[2] = literal(&parts[2]);
+        }
+        let text = parts.join(" ");
+        let input = if sort {
+            format!("ORDER BY {text}")
+        } else {
+            text.clone()
+        };
+        let parsed = Builder::parse(&input)?;
+        let [row] = parsed.rows.as_slice() else {
+            return None;
+        };
+        (row.sort() == sort && !row.negated && row.parts == parts).then_some(text)
+    }
+    fn key(&mut self, key: KeyEvent, hints: &mut Hints) -> bool {
+        use KeyCode::*;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == Null || (ctrl && matches!(key.code, Char(' ' | '@'))) {
+            let (text, start) = self.context();
+            if self.focus == 1 {
+                hints.update(&text[..start], start, true);
+            } else {
+                hints.update(&text, start + self.cursor, true);
+            }
+            return true;
+        }
+        if hints.open() {
+            match key.code {
+                Up | Down => hints.step(key.code == Down),
+                Enter | Tab => {
+                    let (mut text, start) = self.context();
+                    let mut pos = start + self.cursor;
+                    if self.focus == 1 {
+                        text.truncate(start);
+                        pos = start;
+                    }
+                    hints.accept(&mut text, &mut pos);
+                    if let Some(value) = text.get(start..)
+                        && pos >= start
+                    {
+                        self.parts[self.focus] = value.to_owned();
+                        self.cursor = pos - start;
+                    }
+                }
+                Esc => hints.close(),
+                _ => {
+                    hints.close();
+                    return self.key(key, hints);
+                }
+            }
+            return true;
+        }
+        hints.close();
+        match key.code {
+            Tab | BackTab => {
+                let n = self.parts.len();
+                self.focus = (self.focus + if key.code == Tab { 1 } else { n - 1 }) % n;
+                self.cursor = self.parts[self.focus].len();
+            }
+            Enter | Esc => return false,
+            _ => edit_value(&mut self.parts[self.focus], &mut self.cursor, key, false),
+        }
+        true
+    }
+}
+
+impl Builder {
+    fn parse(source: &str) -> Option<Self> {
+        let parsed = parse(source);
+        if !parsed.diagnostics().is_empty() {
+            return None;
+        }
+        let mut b = Self::default();
+        for n in &parsed.root().children {
+            if n.kind == Kind::OrderBy {
+                b.order = Some(n.span.clone());
+                for sort in &n.children {
+                    collect(&mut b.rows, source, sort, None, 0)?
+                }
+            } else {
+                collect(&mut b.rows, source, n, None, 0)?
+            }
+        }
+        Some(b)
+    }
+
+    fn children(&self, parent: usize) -> impl Iterator<Item = (usize, &Row)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(move |(_, row)| row.parent == Some(parent))
+    }
+
+    fn update(&mut self, query: &mut String, span: Range<usize>, replacement: &str, index: usize) {
+        let mut next = query.clone();
+        next.replace_range(span, replacement);
+        if let Some(mut updated) = Self::parse(&next) {
+            updated.changed = self.changed || *query != next;
+            updated.index = index.min(updated.rows.len().saturating_sub(1));
+            *query = next;
+            *self = updated;
+        } else {
+            self.error = Some("Cannot represent this change. Check the expression in JQL.")
+        }
+    }
+
+    fn apply(&mut self, query: &mut String) {
+        let edit = self.edit.as_ref().unwrap();
+        if matches!(edit.change, Change::Replace) && self.rows[self.index].parts == edit.parts {
+            self.edit = None;
+            return;
+        }
+        let Some(text) = edit.text() else {
+            self.error = Some("Check field, operator and value. Use (A, B) for IN.");
+            return;
+        };
+        let row = self.rows.get(self.index);
+        match edit.change {
+            Change::Replace => self.update(query, row.unwrap().core.clone(), &text, self.index),
+            Change::Sort => {
+                let at = query.trim_end().len();
+                let prefix = if self.order.is_some() {
+                    ", "
+                } else if at == 0 {
+                    "ORDER BY "
+                } else {
+                    " ORDER BY "
+                };
+                self.update(query, at..at, &format!("{prefix}{text}"), self.rows.len())
+            }
+            Change::Add(or) => {
+                let join = if or { "OR" } else { "AND" };
+                let Some(row) = row
+                    .filter(|r| !r.sort())
+                    .or_else(|| self.rows.first().filter(|r| !r.sort()))
+                else {
+                    let separator = if self.order.is_some() { " " } else { "" };
+                    self.update(query, 0..0, &format!("{text}{separator}"), 0);
+                    return;
+                };
+                let original = &query[row.span.clone()];
+                let replacement = if row.group() && !row.negated && (row.kind == Kind::Or) == or {
+                    format!("({} {join} {text})", &query[row.core.clone()])
+                } else if row.group() {
+                    format!("(({original}) {join} {text})")
+                } else {
+                    format!("({original} {join} {text})")
+                };
+                let index = self
+                    .rows
+                    .iter()
+                    .take_while(|r| r.span.start < row.span.end)
+                    .count();
+                let added =
+                    usize::from(!row.group() || row.negated || (row.kind == Kind::Or) != or);
+                self.update(query, row.span.clone(), &replacement, index + added);
+            }
+        }
+    }
+
+    fn delete(&mut self, query: &mut String) {
+        let Some(row) = self.rows.get(self.index) else {
+            return;
+        };
+        if row.sort() {
+            let keys = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(i, r)| r.sort() && *i != self.index)
+                .map(|(_, r)| &query[r.span.clone()])
+                .collect::<Vec<_>>();
+            let text = if keys.is_empty() {
+                String::new()
+            } else {
+                format!("ORDER BY {}", keys.join(", "))
+            };
+            self.update(query, self.order.clone().unwrap(), &text, self.index)
+        } else if let Some(parent) = row.parent {
+            let group = &self.rows[parent];
+            let children = self
+                .children(parent)
+                .filter(|(i, _)| *i != self.index)
+                .map(|(_, r)| &query[r.span.clone()])
+                .collect::<Vec<_>>();
+            let text = children.join(if group.kind == Kind::Or {
+                " OR "
+            } else {
+                " AND "
+            });
+            self.update(query, group.core.clone(), &text, parent)
+        } else {
+            self.update(query, row.span.clone(), "", 0)
+        }
+    }
+
+    fn change(&mut self, query: &mut String, key: KeyCode) {
+        use KeyCode::*;
+        let Some(row) = self.rows.get(self.index) else {
+            return;
+        };
+        match key {
+            Enter | Char('e') if !row.group() => {
+                self.edit = Some(Edit::new(Change::Replace, row.parts.clone()))
+            }
+            Char('n') if !row.sort() => {
+                let raw = &query[row.core.clone()];
+                let text = if row.negated {
+                    format!("({raw})")
+                } else {
+                    format!("NOT ({raw})")
+                };
+                self.update(query, row.span.clone(), &text, self.index);
+            }
+            Char(' ') | Enter if row.group() => {
+                let join = if row.kind == Kind::And {
+                    " OR "
+                } else {
+                    " AND "
+                };
+                let body = self
+                    .children(self.index)
+                    .map(|(_, r)| format!("({})", &query[r.span.clone()]))
+                    .collect::<Vec<_>>()
+                    .join(join);
+                self.update(query, row.core.clone(), &format!("({body})"), self.index);
+            }
+            Char(' ') if row.sort() => {
+                let desc = row
+                    .parts
+                    .get(1)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("DESC"));
+                let text = format!("{} {}", row.parts[0], if desc { "ASC" } else { "DESC" });
+                self.update(query, row.core.clone(), &text, self.index);
+            }
+            Delete | Char('d') => self.delete(query),
+            _ => {}
+        }
+    }
+
+    pub fn draw(&self, frame: &mut Frame, body: Rect, footer: Rect, hints: &Hints) {
+        frame.render_widget(Clear, body);
+        let block = Block::bordered().title(" Visual filters ");
+        let [rows, form, help] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(if self.edit.is_some() { 9 } else { 0 }),
+            Constraint::Length(2),
+        ])
+        .areas(block.inner(body));
+        frame.render_widget(block, body);
+        let labels = self.rows.iter().map(Row::label);
+        if self.rows.is_empty() {
+            frame.render_widget(Paragraph::new("Press a to add a condition."), rows)
+        } else {
+            frame.render_stateful_widget(
+                List::new(labels)
+                    .highlight_style(Style::new().reversed())
+                    .highlight_symbol("› "),
+                rows,
+                &mut ListState::default().with_selected(Some(self.index)),
+            )
+        }
+        let (info, keys) = if let Some(edit) = &self.edit {
+            let labels = if edit.parts.len() == 2 {
+                &["Sort field", "Direction"][..]
+            } else {
+                &["Field", "Operator", "Value"][..]
+            };
+            for (i, label) in labels.iter().enumerate() {
+                let mut value = edit.parts[i].clone();
+                if i == edit.focus {
+                    value.insert(edit.cursor, '▏')
+                }
+                let scroll = if i == edit.focus {
+                    (12 + Line::from(clean(&value[..edit.cursor])).width())
+                        .saturating_sub(usize::from(form.width.saturating_sub(1)))
+                } else {
+                    0
+                };
+                let line = Paragraph::new(format!("{label:<11} {}", clean(&value)))
+                    .scroll((scroll.min(u16::MAX as usize) as u16, 0));
+                frame.render_widget(
+                    if i == edit.focus {
+                        line.cyan().bold()
+                    } else {
+                        line
+                    },
+                    Rect::new(form.x, form.y + i as u16, form.width, 1).intersection(form),
+                );
+            }
+            hints.draw(
+                frame,
+                Rect::new(
+                    form.x,
+                    form.y + 3,
+                    form.width,
+                    form.height.saturating_sub(3),
+                ),
+                0,
+            );
+            (
+                "Ctrl+Space Suggestions · Ctrl+U Clear · Tab Next input",
+                " Enter Apply   Esc Cancel",
+            )
+        } else {
+            (
+                if self.rows.get(self.index).is_some_and(Row::sort) {
+                    "s Sort   Space Direction   Shift+↑↓ Reorder   d Delete"
+                } else {
+                    "a AND   o OR   n NOT   Space Switch group   s Sort   d Delete"
+                },
+                " Enter Edit   F2 JQL   F5 Validate   Ctrl+S Search   Esc Cancel",
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(self.error.unwrap_or(info))
+                .yellow()
+                .wrap(Wrap { trim: false }),
+            help,
+        );
+        frame.render_widget(Paragraph::new(keys).reversed(), footer);
+    }
+}
+impl Browser {
+    pub(super) fn visual_key(&mut self, key: KeyEvent) -> Option<Action> {
+        use KeyCode::*;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(mut builder) = self.builder.take() else {
+            if key.code != F(2) {
+                return None;
+            }
+            self.hints.close();
+            self.builder = Builder::parse(&self.draft);
+            if self.builder.is_none() {
+                self.feedback = Some(" Cannot open visual filters. Keep this query in JQL.");
+            }
+            return Some(Action::Stay);
+        };
+        builder.error = None;
+        let mut action = Action::Stay;
+        if let Some(edit) = &mut builder.edit {
+            if !edit.key(key, &mut self.hints) {
+                if key.code == Esc {
+                    builder.edit = None
+                } else {
+                    builder.apply(&mut self.draft)
+                }
+            }
+        } else {
+            let last = builder.rows.len().saturating_sub(1);
+            match key.code {
+                F(2) => return Some(Action::Stay),
+                Esc => {
+                    self.mode = Mode::Browse;
+                    return Some(Action::Stay);
+                }
+                Char('s') if ctrl && !self.draft.trim().is_empty() => {
+                    action = Action::Search(self.draft.clone())
+                }
+                F(5) if !self.draft.trim().is_empty() => action = Action::Validate,
+                Up | Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    let i = builder.index;
+                    let j = if key.code == Up {
+                        i.saturating_sub(1)
+                    } else {
+                        (i + 1).min(last)
+                    };
+                    if i != j && builder.rows[i].sort() && builder.rows[j].sort() {
+                        let a = builder.rows[i.min(j)].span.clone();
+                        let b = builder.rows[i.max(j)].span.clone();
+                        let text =
+                            format!("{}, {}", &self.draft[b.clone()], &self.draft[a.clone()]);
+                        builder.update(&mut self.draft, a.start..b.end, &text, j);
+                    }
+                }
+                Up | Char('k') => builder.index = builder.index.saturating_sub(1),
+                Down | Char('j') => builder.index = (builder.index + 1).min(last),
+                Home => builder.index = 0,
+                End => builder.index = last,
+                Char('a' | 'o') if !ctrl => {
+                    builder.edit = Some(Edit::new(
+                        Change::Add(key.code == Char('o')),
+                        vec![String::new(), "=".into(), String::new()],
+                    ))
+                }
+                Char('s') if !ctrl => {
+                    builder.edit = Some(Edit::new(Change::Sort, vec![String::new(), "ASC".into()]))
+                }
+                code if !ctrl => builder.change(&mut self.draft, code),
+                _ => {}
+            }
+        }
+        self.cursor = self.draft.len();
+        self.builder = Some(builder);
+        Some(action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaves_unmodified_jql_intact() {
+        let raw = "  NOT (status in ('To Do', 'В работе') OR assignee = currentUser())\n  ORDER BY updated DESC, key ";
+        let mut b = Browser::new(raw.into(), vec![]);
+        b.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        b.key(KeyCode::F(2).into());
+        assert_eq!(b.builder.as_ref().unwrap().rows.len(), 5);
+        b.key(KeyCode::F(2).into());
+        assert_eq!(b.draft, raw);
+        assert!(Builder::parse("status WAS Open BEFORE now()").is_none());
+        assert!(Builder::parse("status =").is_none());
+    }
+
+    #[test]
+    fn changes_only_selected_tokens() {
+        let mut source = String::from(
+            "project = OPS AND (status = Open OR labels = ui) ORDER BY created, key DESC",
+        );
+        let mut b = Builder::parse(&source).unwrap();
+        b.index = 3;
+        b.change(&mut source, KeyCode::Enter);
+        b.edit.as_mut().unwrap().parts[2] = "In Progress".into();
+        b.apply(&mut source);
+        assert_eq!(
+            source,
+            "project = OPS AND (status = \"In Progress\" OR labels = ui) ORDER BY created, key DESC"
+        );
+        b.delete(&mut source);
+        assert_eq!(
+            source,
+            "project = OPS AND (labels = ui) ORDER BY created, key DESC"
+        );
+        b.index = 3;
+        b.delete(&mut source);
+        assert_eq!(source, "project = OPS AND (labels = ui) ORDER BY key DESC");
+    }
+
+    #[test]
+    fn prevents_extra_clauses_in_a_single_input() {
+        let mut edit = Edit::new(
+            Change::Add(false),
+            vec!["status".into(), "IN".into(), "(Open, Closed)".into()],
+        );
+        assert_eq!(edit.text().as_deref(), Some("status IN (Open, Closed)"));
+        edit.parts[2] = "(Open) OR project = DEV".into();
+        assert_eq!(edit.text(), None);
+    }
+}

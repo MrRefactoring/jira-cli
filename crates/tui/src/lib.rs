@@ -5,6 +5,7 @@ mod conflicts;
 mod create;
 pub use conflicts::Conflict;
 mod drafts;
+mod filters;
 mod markdown;
 mod picker;
 pub use picker::{Source, choice_id, choice_value, multiple, selectable};
@@ -58,6 +59,7 @@ pub enum Validation {
 }
 
 struct Browser {
+    builder: Option<filters::Builder>,
     conflicts: Option<conflicts::Dialog>,
     drafts: drafts::Drafts,
     query: String,
@@ -108,6 +110,7 @@ fn label(row: &Value, key: &str) -> String {
 impl Browser {
     fn new(query: String, rows: Vec<Value>) -> Self {
         let mut state = Self {
+            builder: None,
             conflicts: None,
             drafts: Default::default(),
             query,
@@ -283,12 +286,18 @@ impl Browser {
             0
         };
         let scroll = cursor.saturating_sub(header.width.saturating_sub(1) as usize);
-        if self.mode == Mode::Query && !header.is_empty() {
+        if self.mode == Mode::Query && self.builder.is_none() && !header.is_empty() {
             frame.set_cursor_position((header.x + (cursor - scroll) as u16, header.y));
         }
         let info = match self.mode {
             Mode::Query => parsed.diagnostics().first().map_or_else(
-                || " Enter to search Jira".to_owned(),
+                || {
+                    if self.builder.is_some() {
+                        " Visual filters · Ctrl+S to search Jira".into()
+                    } else {
+                        " Enter to search Jira".to_owned()
+                    }
+                },
                 |d| format!(" {} at byte {}", d.message, d.span.start),
             ),
             Mode::Find => format!(
@@ -325,10 +334,16 @@ impl Browser {
             None if self.drafts.failed => {
                 " Local drafts unavailable. Changes may not be saved.".red()
             }
-            None if self.drafts.available() => " F6 Restore local drafts".yellow(),
+            None if self.mode == Mode::Browse && self.drafts.available() => {
+                " F6 Restore local drafts".yellow()
+            }
             None => info.yellow(),
         };
         frame.render_widget(Paragraph::new(message), second);
+        if let Some(builder) = &self.builder {
+            builder.draw(frame, body, footer, &self.hints);
+            return;
+        }
         let body = if let Some(board) = &self.board
             && self.mode == Mode::Browse
         {
@@ -493,7 +508,7 @@ impl Browser {
                 " ↑↓ Select  Enter/Tab Insert  Esc Dismiss  F5 Validate"
             }
             Mode::Query => {
-                " Ctrl+Space Suggest  F5 Validate  Enter Search  Ctrl+U Clear  Esc Cancel"
+                " F2 Filters  Ctrl+Space Suggest  F5 Validate  Enter Search  Ctrl+U Clear  Esc Cancel"
             }
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
@@ -653,6 +668,9 @@ impl Browser {
         self.search_failed = false;
         self.notice = None;
         if self.mode == Mode::Query {
+            if let Some(action) = self.visual_key(key) {
+                return action;
+            }
             if key.code == Null || (ctrl && matches!(key.code, Char(' ' | '@'))) {
                 self.hints.update(&self.draft, self.cursor, true);
                 return Action::Stay;
@@ -865,7 +883,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
     mut reset: Option<impl FnOnce() -> Result<()>>,
-    mut search: impl AsyncFnMut(String) -> Result<Vec<Value>>,
+    mut search: impl AsyncFnMut(String, bool) -> Result<Vec<Value>>,
     mut validate: impl AsyncFnMut(String) -> Result<Validation>,
     lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
@@ -970,6 +988,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
+                Event::Mouse(_) if browser.builder.is_some() => continue,
                 Event::Mouse(_) if browser.conflicts.is_some() || browser.drafts.open() => continue,
                 Event::Mouse(_) if browser.picker.is_some() => continue,
                 Event::Mouse(_) if browser.create.is_some() => continue,
@@ -1263,8 +1282,14 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 );
             }
             Action::Search(query) => {
-                match search(query.clone()).await {
+                match search(
+                    query.clone(),
+                    browser.builder.as_ref().is_some_and(|b| b.changed),
+                )
+                .await
+                {
                     Ok(rows) => {
+                        browser.builder = None;
                         browser.mode = Mode::Browse;
                         browser.search_failed = false;
                         if query != browser.query {
@@ -1287,7 +1312,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     .map(|view| browser.set_view(view))
             } else {
                 let query = browser.query.clone();
-                search(query.clone())
+                search(query.clone(), false)
                     .await
                     .map(|rows| browser.refresh(query, rows))
             };

@@ -124,7 +124,7 @@ fn unquote(text: &str) -> &str {
     text.trim_matches(['"', '\''])
 }
 
-fn literal(text: &str) -> String {
+pub(super) fn literal(text: &str) -> String {
     if text.starts_with(['"', '\'']) {
         let q = parse(text);
         if matches!(q.tokens(),[token] if token.kind==TokenKind::Quoted) {

@@ -411,7 +411,7 @@ def exercise(binary, command, deployment, path):
                 until(master, b"Review")
                 release_slow.set()
                 os.write(master, b"\x1b[B\r")
-                until(master, b"Search")
+                until(master, b"Ctrl+U")
                 assert requests == expected + [(path, 'project = "QA"')], requests
                 os.write(master, b"\r")
                 until(master, b"Second")
@@ -432,6 +432,51 @@ def exercise(binary, command, deployment, path):
                 assert requests[-1] == ("validate", 'cf[10234] = "acct:123"'), requests
                 os.write(master, b"\x1b")
                 until(master, b"Quit")
+
+                def keys(data, cursor=False):
+                    for byte in data:
+                        os.write(master, bytes([byte]))
+                        out = until(master, b"\x1b[?25h" if cursor else b"\x1b[?25l")
+                    return out
+
+                def special(data, cursor=False):
+                    os.write(master, data)
+                    return until(master, b"\x1b[?25h" if cursor else b"\x1b[?25l")
+
+                f2 = b"\x1bOQ"
+                keys(b"\x06", True)
+                output = special(f2)
+                assert b"Visual" in output, output
+                requests.clear()
+                keys(b"aproject\t\tDEV\r")
+                assert not requests
+                keys(b"\x13")
+                simple = '(status = "In Review" AND project = DEV)'
+                assert requests == [(path, simple)], requests
+                with sqlite3.connect(Path(home, "state.db")) as db:
+                    screens = [json.loads(row[0]) for row in db.execute("SELECT filters FROM tui_screen")]
+                    assert any(row["status"] == "In Review" and row["project"] == "DEV" for row in screens), screens
+                keys(b"\x06", True)
+                special(f2)
+                output = keys(b"j\r\t\t\x15In\x00")
+                assert b"Review" in output, output
+                special(b"\x1b[B")
+                keys(b"\r\rjopriority\t\tHigh\rkknsupdated\r screated\r")
+                special(b"\x1b[1;2A")
+                query = '(status = "In Review" AND NOT (project = DEV OR priority = High)) ORDER BY created ASC, updated DESC'
+                assert requests == [(path, simple)], requests
+                special(f2, True)
+                special(b"\x1b[15~", True)
+                assert requests[-1] == ("validate", query), requests
+                special(f2)
+                keys(b"\x13")
+                assert requests[-1] == (path, query), requests
+                keys(b"\x06\x15status CHANGED", True)
+                output = special(f2, True)
+                assert b"Cannot" in output, output
+                special(b"\x1b[15~", True)
+                assert requests[-1] == ("validate", "status CHANGED"), requests
+                keys(b"\x1b")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")
                 assert child.wait(timeout=5) == 0
@@ -484,11 +529,11 @@ def restoration(binary):
             os.close(master)
             os.close(slave)
 
-    run('project = "OPS"')
+    run('project = "DEV" AND status = "In Review"')
     run('summary ~ "private-jql"', "--jql", 'summary ~ "private-jql"')
     run('project = "NEW" AND text ~ "private-text"', "private-text", "--project", "NEW")
     run(mine, "--no-config")
-    run('project = "OPS"')
+    run('project = "DEV" AND status = "In Review"')
     run('(filter = 42) AND status = "Open"', "--filter", "042", "--status", "Open")
     run('(filter = 42) AND status = "Open"')
     for deployment, status in (("cloud", 404), ("dc", 403)):

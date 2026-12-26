@@ -143,6 +143,29 @@ The browser remembers the board ID. On restart or refresh it reads the board con
 
 Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to exit. Press `/` to filter loaded rows locally. Press Ctrl+F to edit JQL and Ctrl+U to clear it. Syntax diagnostics run locally.
 
+### Build visual filters
+
+Press Ctrl+F and then F2 to switch between JQL and visual filters. The rows show nested groups, conditions and sort keys. The header shows the resulting JQL. Switching modes alone preserves the original text. Queries with syntax errors, history operators such as `WAS` or `CHANGED`, or unsupported nesting stay in the JQL editor.
+
+| Key | Action |
+| --- | --- |
+| ↑/↓ or `k`/`j` | Select a condition, group or sort key. |
+| `a` / `o` | Combine the selection with a new condition using AND or OR. Select a child to build a nested group. |
+| `n` | Toggle NOT on the selected condition or group. |
+| Enter | Edit a condition or sort key, or switch the selected group between AND and OR. |
+| `s` | Add an ORDER BY field. Space toggles its direction. Shift+↑/↓ changes sort priority. |
+| `d` or Delete | Remove the selected condition, group or sort key. |
+| F5 / Ctrl+S | Validate the draft on Jira or run the search. |
+| Esc | Cancel the current edit or leave the builder without running the search. |
+
+In a condition, use Tab or Shift+Tab to switch inputs, Ctrl+U to clear an input and Ctrl+Space for suggestions. Enter accepts a suggestion or applies the condition when the menu is closed. Use JQL syntax for lists and functions, such as `(Bug, Task)` with `IN` or `currentUser()` with `=`.
+
+For example, start with `project = OPS`. Press `a` and add `status = Open`. With the status row selected, press `o` and add `priority = High`. The resulting query is `(project = OPS AND (status = Open OR priority = High))`.
+
+A successful search from a modified visual form remembers simple AND filters for project, status, issue type, priority, label, assignee and unresolved issues when they fit the CLI filter options. Other searches, including free text, OR groups and custom ordering, leave the last saved screen intact.
+
+### Edit JQL
+
 Suggestions appear as you type. Press Ctrl+Space to request them manually. Use ↑ and ↓ to select an item. Enter or Tab replaces the current token and closes the menu. With the menu closed, Enter runs the search. Esc dismisses the menu first, then cancels the edit.
 
 When the display name differs from the JQL value, the menu shows both. For example, selecting `Team lead  cf[10234]` inserts `cf[10234]`. The editor also shows account identifiers next to names so you can distinguish users with the same name. Only the JQL value goes into the draft.
