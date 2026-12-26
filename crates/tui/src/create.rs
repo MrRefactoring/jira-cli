@@ -16,6 +16,7 @@ pub enum CreateRequest {
 }
 
 pub enum CreateReply {
+    Conflicts(Vec<super::Conflict>),
     Page(CreatePage),
     Created(String),
     Updated,
@@ -122,6 +123,22 @@ impl Dialog {
             fields,
             note: p.note.clone(),
         }
+    }
+    pub fn resolve(&mut self, conflict: super::Conflict, remote: bool) {
+        let index = self
+            .page
+            .fields
+            .iter()
+            .position(|f| f.key == conflict.key)
+            .unwrap();
+        self.page.edit.as_mut().unwrap().2[&conflict.key] = conflict.current;
+        let f = &mut self.page.fields[index];
+        f.initial = conflict.remote;
+        if remote {
+            f.value = f.initial.clone();
+        }
+        self.focus(index);
+        self.error = "Review choices. Ctrl+S checks Jira again.".into();
     }
     pub fn fail(&mut self, message: String, blocked: bool) {
         self.error = message;

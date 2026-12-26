@@ -203,7 +203,7 @@ class Jira(BaseHTTPRequestHandler):
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source},
                                "components": [{"id": server.component}], "reporter": None,
                                "customfield_12": None, "fixVersions": [], "priority": None,
-                               "summary": server.summary, "assignee": server.assignee, "description": None}})
+                               "summary": server.summary, "assignee": server.assignee, "description": getattr(server, "description", None)}})
         if url.path.endswith("/board/7/configuration"):
             requests.append((url.path, None))
             return self.reply({"filter": {"id": "53"}, "name": "Delivery", "type": server.kind,
@@ -758,7 +758,10 @@ esac
                     server.component = "43"
                     output = move_key(b"\x13")
                     assert not writes and b"changed" in output, output
-                    move_key(b"\x1b")
+                    move_key(b"l")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes.pop()[1] == {"fields": {"components": [{"id": "41"}, {"id": "42"}]}}
                     server.component = "41"
                     palette(b"edit fields")
                     move_key(b"\x00")
@@ -790,8 +793,60 @@ esac
                     server.summary = "Changed"
                     output = move_key(b"\x13")
                     assert b"changed" in output and not writes, output
+                    move_key(b"l")
+                    server.summary = "Again"
+                    output = move_key(b"\x13")
+                    assert b"Again" in output and not writes, output
+                    move_key(b"\x1b")
                     move_key(b"\x1b")
                     server.summary = "Alpha"
+
+                    def paragraphs(*lines):
+                        if deployment == "dc":
+                            return "\n\n".join(lines)
+                        return {"type": "doc", "version": 1, "content": [
+                            {"type": "paragraph", "content": [{"type": "text", "text": line}]} for line in lines]}
+
+                    server.description = paragraphs("First", "Last")
+                    palette(b"edit")
+                    for char in b"\t\x15Local\r\rLast":
+                        move_key(bytes([char]))
+                    server.description = paragraphs("First", "Remote")
+                    output = move_key(b"\x13")
+                    assert writes and writes.pop()[1] == {"fields": {"description": paragraphs("Local", "Remote")}}, output
+                    def protected(label, last):
+                        if deployment == "dc":
+                            return paragraphs("{panel}" + label + "{panel}", last)
+                        doc = paragraphs(last)
+                        doc["content"].insert(0, {"type": "panel", "attrs": {"panelType": label},
+                                                  "content": paragraphs("Note")["content"]})
+                        return doc
+
+                    server.description = protected("info", "Tail")
+                    palette(b"edit")
+                    move_key(b"\t")
+                    move_key(b"!")
+                    server.description = protected("warning", "Tail")
+                    output = move_key(b"\x13")
+                    expected = protected("warning", "Tail!" if deployment == "cloud" else r"Tail\!")
+                    assert writes and writes[-1][1] == {"fields": {"description": expected}}, writes
+                    writes.clear()
+                    server.description = paragraphs("Base")
+                    palette(b"edit")
+                    for char in b"!\t\x15Mine":
+                        move_key(bytes([char]))
+                    server.summary = "New"
+                    server.description = paragraphs("Theirs")
+                    output = move_key(b"\x13")
+                    assert not writes and b"Original" in output, output
+                    output = move_key(b"l")
+                    assert b"Theirs" in output and b"Mine" in output and not writes, output
+                    move_key(b"j")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes.pop()[1] == {"fields": {"summary": "Alpha!"}}
+                    server.summary = "Alpha"
+                    server.description = None
                     palette(b"edit")
                     move_key(b"!")
                     move_key(b"\t")

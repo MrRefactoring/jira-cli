@@ -1,6 +1,6 @@
 use super::{Cli, Profile, card_moves, text, valid_identifier, web};
 use jira_rs_cli_tui::{
-    CreateField, CreatePage, CreateReply, choice_id, choice_value, multiple, selectable,
+    Conflict, CreateField, CreatePage, CreateReply, choice_id, choice_value, multiple, selectable,
 };
 use jira_rs_cli_tui::{IssueAction::*, IssueForm, IssueReply, IssueRequest};
 use serde_json::{Value, json};
@@ -236,14 +236,33 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
     let req = match request.action {
         Edit | Fields => {
             let mut fields = json!({});
+            let mut conflicts = vec![];
             if request.action == Fields {
                 for f in form.fields.iter().filter(|f| f.initial != f.value) {
                     let m = &metadata[&f.key];
                     if !editable(&f.key, m)
                         || m["schema"] != f.meta["schema"]
-                        || current.get(&f.key) != form.original.get(&f.key)
+                        || current.get(&f.key).is_none()
                     {
                         return Err("Field changed in Jira. Reopen to review before saving.");
+                    }
+                    if current[&f.key] != form.original[&f.key] {
+                        let remote =
+                            initial(&current[&f.key], m, dc).ok_or("Cannot read changed field.")?;
+                        if remote == f.value {
+                            continue;
+                        }
+                        if remote != f.initial {
+                            conflicts.push(Conflict {
+                                key: f.key.clone(),
+                                name: f.name.clone(),
+                                base: f.initial.clone(),
+                                local: f.value.clone(),
+                                remote,
+                                current: current[&f.key].clone(),
+                            });
+                            continue;
+                        }
                     }
                     let next = if f.value.trim().is_empty() {
                         if f.key == "assignee" {
@@ -273,21 +292,68 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
                 if form.text.trim().is_empty() {
                     return Err("Summary cannot be empty.");
                 }
+                let base = form.original["summary"]
+                    .as_str()
+                    .ok_or("Missing original summary.")?;
+                let remote = current["summary"]
+                    .as_str()
+                    .ok_or("Missing current summary.")?;
+                if form.text != base && form.text != remote {
+                    if remote == base {
+                        fields["summary"] = json!(form.text)
+                    } else {
+                        conflicts.push(Conflict {
+                            key: "summary".into(),
+                            name: "Summary".into(),
+                            base: base.into(),
+                            local: form.text.clone(),
+                            remote: remote.into(),
+                            current: current["summary"].clone(),
+                        });
+                    }
+                }
                 let raw = &form.original["description"];
-                let (_, mut desc) = description(raw, dc, Some(&form.description))?;
-                if desc != *raw && (desc == "" || desc["content"] == json!([])) {
-                    desc = Value::Null;
-                }
-
-                for (field, next) in [("summary", json!(form.text)), ("description", desc)] {
-                    if next == form.original[field] || current.get(field) == Some(&next) {
-                        continue;
+                let (base, local) = description(raw, dc, Some(&form.description))?;
+                if local != *raw {
+                    let server = current
+                        .get("description")
+                        .ok_or("Description unavailable.")?;
+                    let next = if raw == server {
+                        Some(local)
+                    } else if local == *server {
+                        None
+                    } else {
+                        let remote = description(server, dc, None)?.0;
+                        let merged = super::merge::markdown(&base, &form.description, &remote)
+                            .and_then(|text| {
+                                description(server, dc, Some(&text))
+                                    .ok()
+                                    .map(|(_, value)| value)
+                            });
+                        if merged.is_none() {
+                            conflicts.push(Conflict {
+                                key: "description".into(),
+                                name: "Description".into(),
+                                base,
+                                local: form.description.clone(),
+                                remote,
+                                current: server.clone(),
+                            });
+                        }
+                        merged
+                    };
+                    if let Some(mut value) = next {
+                        if value == "" || value["content"] == json!([]) {
+                            value = Value::Null;
+                        }
+                        if value != *server {
+                            fields["description"] = value;
+                        }
                     }
-                    if current.get(field) != form.original.get(field) {
-                        return Err("Field changed in Jira. Reopen to review before saving.");
-                    }
-                    fields[field] = next;
                 }
+            }
+            if !conflicts.is_empty() {
+                return Ok(IssueReply::Conflicts(conflicts));
             }
             if fields == json!({}) {
                 return Err("No changes to save.");
@@ -442,6 +508,7 @@ pub(super) async fn save_fields(
     )
     .await?
     {
+        IssueReply::Conflicts(fields) => Ok(CreateReply::Conflicts(fields)),
         IssueReply::Saved => Ok(CreateReply::Updated),
         IssueReply::Blocked(message) => Ok(CreateReply::Error(message.into(), true)),
         _ => Err("Unexpected issue response.".into()),

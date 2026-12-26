@@ -72,6 +72,7 @@ pub struct IssueRequest {
 }
 
 pub enum IssueReply {
+    Conflicts(Vec<super::Conflict>),
     Fields(super::CreatePage),
     Destinations(Vec<super::SprintRef>, Vec<super::SprintRef>),
     Message(&'static str),
@@ -284,6 +285,22 @@ impl Menu {
         self.request.form = Some(form);
     }
 
+    pub fn resolve(&mut self, conflict: super::Conflict, remote: bool) {
+        let form = self.request.form.as_mut().unwrap();
+        form.original[&conflict.key] = conflict.current;
+        self.description = conflict.key == "description";
+        let target = if self.description {
+            &mut form.description
+        } else {
+            &mut form.text
+        };
+        if remote {
+            *target = conflict.remote;
+        }
+        self.cursor = target.len();
+        self.preview = Default::default();
+        self.error = Some("Review choices. Ctrl+S checks Jira again.");
+    }
     pub(super) fn fail(&mut self, message: &'static str, blocked: bool) {
         self.error = Some(message);
         self.blocked = blocked;

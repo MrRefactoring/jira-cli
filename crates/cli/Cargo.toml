@@ -12,9 +12,10 @@ workspace = true
 
 [features]
 default = ["tui"]
-tui = ["dep:jira-rs-cli-tui"]
+tui = ["dep:jira-rs-cli-tui", "dep:similar"]
 
 [dependencies]
+similar = { version = "3.3", optional = true }
 jira-rs-cli-tui = { path = "../tui", version = "0.1.0", optional = true }
 atlassian-text = { path = "../atlassian-text", version = "0.1.0" }
 shlex = "2"

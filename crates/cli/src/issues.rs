@@ -24,6 +24,8 @@ mod card_moves;
 mod create_form;
 #[cfg(feature = "tui")]
 mod issue_actions;
+#[cfg(feature = "tui")]
+mod merge;
 mod queries;
 pub(crate) mod schema;
 mod search;

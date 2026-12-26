@@ -64,6 +64,12 @@ When creating an issue, editing its description or adding a comment, the TUI sho
 
 Press Ctrl+E to edit the current field in a temporary Markdown file. The CLI uses `VISUAL`, then `EDITOR`. Use a command that waits for the file to close, such as `code --wait`. A successful exit updates the draft. If the editor fails, the original text stays in the form. Review the draft and press Ctrl+S to submit.
 
+### Resolve edit conflicts
+
+When you press Ctrl+S in **Edit issue** or **Edit fields**, the CLI reads the latest issue. It keeps changes to unrelated fields and automatically combines non-overlapping Markdown line edits in the description. It converts the merged description using the latest Jira document. This check cannot prevent another update between the final read and write.
+
+If edits overlap, the CLI pauses the entire update. For each conflicting field, compare the original, local and Jira values. Use the arrow or page keys to scroll. Press `l` to keep your local field or `j` to accept the Jira field. Esc cancels the choices and returns to the unchanged draft. After the last choice, review the draft and press Ctrl+S again. The CLI checks Jira again before sending changes. If you accepted all server values and no local changes remain, close the form with Esc.
+
 ### Recover local drafts
 
 The TUI saves issue creation, Edit issue, Edit fields and comment forms after 350 ms of inactivity. Ctrl+C saves pending changes on exit. Esc cancels the form and discards its draft. Assignment, transitions and sprint actions do not create drafts.
@@ -95,7 +101,7 @@ Select an issue on a board, in a list or in the backlog. Press `a` or right-clic
 | Copy key / Copy link | Copy the issue key or its Jira URL to the system clipboard. |
 | Open in browser | Open the issue on the configured Jira site. |
 
-Use Ctrl+U to clear the current field, Ctrl+S to submit and Esc to cancel. The CLI checks for conflicting changes before editing or assigning an issue. If Jira has changed the same field, review the current value before retrying. If the result is unknown, check Jira before resubmitting. With `--read-only`, only viewing, copying and opening are available.
+Use Ctrl+U to clear the current field, Ctrl+S to submit and Esc to cancel. The CLI checks for conflicting changes before editing or assigning an issue. If the result is unknown, check Jira before resubmitting. With `--read-only`, only viewing, copying and opening are available.
 
 In **Assign issue**, type at least two characters. After a 300 ms pause the CLI requests up to 20 users who can be assigned to this issue. Use ↑/↓ and Enter or Tab, or click a result. Check the identifier when names match. You can also enter a Cloud account ID, a Data Center username or `@me` directly, even if lookup fails. Ctrl+S submits the value in the input field. Only F3 selects unassignment. Clearing the input does not remove the assignee.
 

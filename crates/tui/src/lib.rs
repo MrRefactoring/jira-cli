@@ -1,7 +1,9 @@
 mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
+mod conflicts;
 mod create;
+pub use conflicts::Conflict;
 mod drafts;
 mod markdown;
 mod picker;
@@ -56,6 +58,7 @@ pub enum Validation {
 }
 
 struct Browser {
+    conflicts: Option<conflicts::Dialog>,
     drafts: drafts::Drafts,
     query: String,
     filter: String,
@@ -105,6 +108,7 @@ fn label(row: &Value, key: &str) -> String {
 impl Browser {
     fn new(query: String, rows: Vec<Value>) -> Self {
         let mut state = Self {
+            conflicts: None,
             drafts: Default::default(),
             query,
             filter: String::new(),
@@ -516,6 +520,9 @@ impl Browser {
             p.draw(frame)
         }
         self.drafts.draw(frame);
+        if let Some(dialog) = &mut self.conflicts {
+            dialog.draw(frame)
+        }
     }
 
     fn edit(&mut self, key: KeyEvent) -> Action {
@@ -593,6 +600,12 @@ impl Browser {
         }
         self.feedback = None;
         self.created = None;
+        if self.conflicts.is_some() {
+            if !ctrl {
+                self.conflict_key(key.code)
+            }
+            return Action::Stay;
+        }
         if self.drafts.open() {
             return self.drafts.key(key.code);
         }
@@ -957,7 +970,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
-                Event::Mouse(_) if browser.drafts.open() => continue,
+                Event::Mouse(_) if browser.conflicts.is_some() || browser.drafts.open() => continue,
                 Event::Mouse(_) if browser.picker.is_some() => continue,
                 Event::Mouse(_) if browser.create.is_some() => continue,
                 Event::Mouse(mouse) if browser.transfer.is_some() => {
@@ -1096,6 +1109,9 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.issue_menu = None;
                     browser.show_statuses(source, rows);
                 }
+                Ok(IssueReply::Conflicts(fields)) => {
+                    browser.conflicts = Some(conflicts::Dialog::new(fields))
+                }
                 Ok(IssueReply::Fields(page)) => {
                     browser.issue_menu = None;
                     browser.create = Some(create::Dialog::new(page));
@@ -1116,6 +1132,9 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             },
             Action::Create(request) => match (start.create)(*request).await {
                 CreateReply::Page(page) => browser.create = Some(create::Dialog::new(page)),
+                CreateReply::Conflicts(fields) => {
+                    browser.conflicts = Some(conflicts::Dialog::new(fields))
+                }
                 CreateReply::Updated => {
                     browser.create = None;
                     saved = true;

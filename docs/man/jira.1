@@ -202,6 +202,11 @@ A successful submission removes the draft.
 If a submission outcome is unknown, check Jira before discarding the draft.
 Set autosave = false under [tui] to disable draft storage and recovery.
 Choose Edit fields for editable choice fields.
+The CLI merges independent Markdown line changes in the description.
+If changes overlap, compare the original, local and Jira values.
+For each conflicting field, press l to keep local or j to accept Jira.
+Esc cancels the choices and returns to the original draft.
+After reviewing your choices, press Ctrl+S to check Jira again and save.
 Press Ctrl+Space to search a choice field in any of these forms.
 Type to filter and use the arrow keys to select a result.
 For multiple values, press Tab to toggle each result.
