@@ -18,3 +18,5 @@ unicode-width = "0.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 shlex = "2"
 tempfile = "3"
+jira-rs-cli-core.workspace = true
+serde.workspace = true

@@ -1,4 +1,5 @@
 mod credentials;
+pub mod drafts;
 pub mod plans;
 pub mod project;
 pub mod screen;
@@ -55,6 +56,7 @@ impl Failure {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
+    pub autosave: Option<bool>,
     pub refresh_seconds: Option<u32>,
 }
 

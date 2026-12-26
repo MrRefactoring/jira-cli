@@ -27,20 +27,24 @@ pub async fn user_id(cli: &Cli, p: &crate::Profile) -> Result<String> {
         return Err("Resolving @me requires a connection".into());
     }
     let dc = p.deployment == "dc";
-    let me = p
-        .client(&p.deployment)?
+    let me = current_user(p).await?;
+    Ok(me[if dc { "name" } else { "accountId" }]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Missing user identity")?
+        .to_owned())
+}
+
+pub(super) async fn current_user(p: &crate::Profile) -> Result<Value> {
+    let dc = p.deployment == "dc";
+    Ok(p.client(&p.deployment)?
         .get(if dc {
             "/rest/api/2/myself"
         } else {
             "/rest/api/3/myself"
         })
         .send_raw()
-        .await?;
-    Ok(me[if dc { "name" } else { "accountId" }]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .ok_or("Missing user identity")?
-        .to_owned())
+        .await?)
 }
 
 pub(super) async fn identity(client: &jira::Client, deployment: &str) -> Result<Value> {

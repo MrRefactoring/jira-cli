@@ -1610,8 +1610,10 @@ name = "jira-rs-cli-tui"
 version = "0.1.0"
 dependencies = [
  "jira",
+ "jira-rs-cli-core",
  "pulldown-cmark",
  "ratatui",
+ "serde",
  "serde_json",
  "shlex",
  "tempfile",

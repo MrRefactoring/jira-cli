@@ -53,7 +53,7 @@ impl IssueAction {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct IssueForm {
     pub original: Value,
     pub fields: Vec<super::CreateField>,
@@ -101,7 +101,7 @@ pub(super) struct Menu {
     preview: super::markdown::Preview,
     cursor: usize,
     error: Option<&'static str>,
-    blocked: bool,
+    pub(super) blocked: bool,
 }
 
 impl Browser {
@@ -122,6 +122,7 @@ impl Browser {
         if key.is_empty() {
             return;
         }
+        let id = label(row, "id");
         let mut commands = vec![View, Edit, Move];
         if self.rank_view() {
             commands.extend([Before, After]);
@@ -132,19 +133,22 @@ impl Browser {
             commands.extend([ToSprint(board.request.id), ToBacklog]);
         }
         commands.extend([Assign, Comment, CopyKey, CopyLink, Open, Fields]);
-        self.issue_menu = Some(Menu {
+        commands.retain(|a| !self.read_only || !a.writes());
+        self.issue_menu = Some(Menu::new(key, id, commands, palette));
+    }
+}
+impl Menu {
+    fn new(key: String, id: String, commands: Vec<IssueAction>, palette: bool) -> Self {
+        Self {
             assignees: Assignees::default(),
-            commands: commands
-                .into_iter()
-                .filter(|a| !self.read_only || !a.writes())
-                .collect(),
+            commands,
             query: palette.then(String::new),
             index: 0,
             offset: 0,
             rect: Rect::default(),
             request: IssueRequest {
                 key,
-                id: label(row, "id"),
+                id,
                 action: View,
                 form: None,
                 transfer: None,
@@ -154,9 +158,16 @@ impl Browser {
             cursor: 0,
             error: None,
             blocked: false,
-        });
+        }
     }
-
+    pub fn restored(key: String, id: String, comment: bool, form: IssueForm) -> Self {
+        let mut menu = Self::new(key, id, vec![], false);
+        menu.request.action = if comment { Comment } else { Edit };
+        menu.start(form);
+        menu
+    }
+}
+impl Browser {
     pub(super) fn issue_key(&mut self, key: KeyEvent) -> Action {
         use KeyCode::*;
         if key.code == Esc {

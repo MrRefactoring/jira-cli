@@ -79,12 +79,10 @@ impl Search {
             return rows.finish(cli.compact, &p);
         }
         #[cfg(feature = "tui")]
-        let refresh = if cli.no_config {
+        let settings = if cli.no_config {
             None
         } else {
-            crate::Config::load()?
-                .tui
-                .and_then(|tui| tui.refresh_seconds)
+            crate::Config::load()?.tui
         };
         #[cfg(feature = "tui")]
         {
@@ -158,10 +156,29 @@ impl Search {
             if remember {
                 jira_rs_cli_core::screen::save(&p, &filters)?;
             }
+            let drafts = if cli.no_config
+                || p.read_only
+                || settings.as_ref().and_then(|t| t.autosave) == Some(false)
+            {
+                None
+            } else {
+                Some(crate::auth::current_user(&p).await.and_then(|me| {
+                    let user = if p.deployment == "dc" {
+                        me["key"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| me["name"].as_str())
+                    } else {
+                        me["accountId"].as_str()
+                    };
+                    jira_rs_cli_core::drafts::Store::open(&p, user.ok_or("Missing user identity")?)
+                }))
+            };
             return jira_rs_cli_tui::browse(
                 jira_rs_cli_tui::Start {
                     view,
-                    refresh_seconds: refresh.unwrap_or(30),
+                    drafts,
+                    refresh_seconds: settings.and_then(|t| t.refresh_seconds).unwrap_or(30),
                     read_only: p.read_only,
                     dc: p.deployment == "dc",
                     create: async |request| super::create_form::run(cli, &p, request).await,

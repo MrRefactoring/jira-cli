@@ -431,11 +431,43 @@ async fn submit(p: &Profile, page: CreatePage) -> Result<CreateReply> {
     }
 }
 
+async fn restore(p: &Profile, mut page: CreatePage) -> Result<CreatePage> {
+    let meta = if let Some((key, _, _)) = &page.edit {
+        schema::edit(p, key)
+            .await
+            .map_err(|_| "Cannot load editable fields.")?
+    } else if let Some(id) = &page.kind {
+        if !valid_identifier(&page.project) || !valid_identifier(id) {
+            return Err("Invalid project or type.".into());
+        }
+        schema::create(p, &page.project, id)
+            .await
+            .map_err(|_| "Cannot load creation fields.")?
+            .1
+    } else {
+        return Ok(page);
+    };
+    for f in &mut page.fields {
+        let m = &meta[&f.key];
+        if m["schema"] != f.meta["schema"]
+            || (m.is_null() && f.key != "summary")
+            || m["operations"]
+                .as_array()
+                .is_some_and(|ops| !ops.iter().any(|op| op == "set"))
+        {
+            return Err("Field changed.".into());
+        }
+        f.hint = hint(&f.key, m);
+        f.meta = m.clone();
+    }
+    Ok(page)
+}
 pub(super) async fn run(cli: &Cli, p: &Profile, request: CreateRequest) -> CreateReply {
     if jira_rs_cli_core::guard(p.read_only, "POST", true, false).is_err() {
         return CreateReply::Error("Read-only profile.".into(), true);
     }
     let result = match request {
+        CreateRequest::Restore(page) => restore(p, page).await.map(CreateReply::Page),
         CreateRequest::Open {
             project,
             board,

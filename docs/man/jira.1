@@ -193,6 +193,14 @@ Scroll with the arrow or page keys and return with F4 or Esc.
 Ctrl+E opens the current draft in VISUAL or EDITOR.
 Use an editor command that waits until you close the file.
 Review changes in the form before submitting with Ctrl+S.
+The TUI saves creation, editing and comment drafts locally in state.db.
+Drafts contain unencrypted field values and expire after seven days.
+Ctrl+C keeps pending changes and Esc cancels the form.
+Press F6 in the browser to list drafts for this profile and Jira account.
+Enter restores a draft and Delete twice discards it.
+A successful submission removes the draft.
+If a submission outcome is unknown, check Jira before discarding the draft.
+Set autosave = false under [tui] to disable draft storage and recovery.
 Choose Edit fields for editable choice fields.
 Press Ctrl+Space to search a choice field in any of these forms.
 Type to filter and use the arrow keys to select a result.

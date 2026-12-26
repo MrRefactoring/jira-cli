@@ -12,6 +12,7 @@ pub enum CreateRequest {
         sprint: Option<i64>,
     },
     Continue(CreatePage),
+    Restore(CreatePage),
 }
 
 pub enum CreateReply {
@@ -21,7 +22,7 @@ pub enum CreateReply {
     Error(String, bool),
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CreateField {
     pub meta: serde_json::Value,
     pub initial: String,
@@ -34,7 +35,7 @@ pub struct CreateField {
     pub hint: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CreatePage {
     pub edit: Option<(String, String, serde_json::Value)>,
     pub project: String,
@@ -51,7 +52,7 @@ pub(super) struct Dialog {
     expanded: bool,
     preview: super::markdown::Preview,
     error: String,
-    blocked: bool,
+    pub(super) blocked: bool,
 }
 
 impl Browser {
@@ -91,6 +92,35 @@ impl Dialog {
             preview: Default::default(),
             error: String::new(),
             blocked: false,
+        }
+    }
+    pub fn snapshot(&self) -> CreatePage {
+        if self.setup() {
+            return self.page.clone();
+        }
+        let p = &self.page;
+        let fields = p
+            .fields
+            .iter()
+            .map(|f| CreateField {
+                key: f.key.clone(),
+                name: f.name.clone(),
+                value: f.value.clone(),
+                initial: f.initial.clone(),
+                required: f.required,
+                extra: f.extra,
+                multiline: f.multiline,
+                meta: serde_json::json!({"schema":f.meta["schema"]}),
+                hint: String::new(),
+            })
+            .collect();
+        CreatePage {
+            edit: p.edit.clone(),
+            project: p.project.clone(),
+            kind: p.kind.clone(),
+            sprint: p.sprint,
+            fields,
+            note: p.note.clone(),
         }
     }
     pub fn fail(&mut self, message: String, blocked: bool) {

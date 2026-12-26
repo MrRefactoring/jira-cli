@@ -3,6 +3,7 @@ import os
 import pty
 import re
 import select
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -155,8 +156,7 @@ class Jira(BaseHTTPRequestHandler):
             return self.reply([{user: "disabled", "active": False}, {user: "first", "displayName": "Alex"},
                                {user: "first", "displayName": "Alex"}, {user: "second", "displayName": "Alex"}])
         if url.path.endswith("/myself"):
-            requests.append((url.path, None))
-            return self.reply({"accountId" if server.deployment == "cloud" else "name": "my-id"})
+            return self.reply({"accountId" if "/3/" in url.path else "name": getattr(server, "account", "my-id")})
         if url.path.endswith("/filter/favourite"):
             requests.append((url.path, None))
             return self.reply([{"name": "Release", "id": "51"}])
@@ -335,6 +335,8 @@ class Jira(BaseHTTPRequestHandler):
             return self.reply({"errorMessages": ["Invalid search"]}, server.search_error)
         issues = [{"key": "OPS-1", "fields": {"summary": "First"}},
                   {"key": "OPS-2", "fields": {"summary": "Second"}}]
+        if query == 'project = "DEV"':
+            issues = [{"id": "1", "key": "DEV-1", "fields": {"summary": "Alpha"}}]
         if "QA" in query:
             issues = [{"key": "QA-3", "fields": {"summary": "Updated"}}]
         self.reply({"issues": issues, "isLast": True, "startAt": 0,
@@ -777,11 +779,11 @@ esac
                     until(master, b"alex-id")
                     move_key(b"\r")
                     assert not writes
-                    move_key(b"\x13")
+                    output = move_key(b"\x13")
                     assert writes == [(endpoint.removesuffix("/transitions"), {"fields": {
                         "components": [{"id": "41"}, {"id": "42"}], "customfield_12": 31,
                         "fixVersions": [{"id": "91"}], "priority": {"id": "4"},
-                        "reporter": {"accountId" if deployment == "cloud" else "name": "alex-id"}}})], writes
+                        "reporter": {"accountId" if deployment == "cloud" else "name": "alex-id"}}})], (writes, requests, output)
                     writes.clear()
                     palette(b"edit")
                     move_key(b"!")
@@ -1283,6 +1285,100 @@ esac
         os.close(slave)
 
 
+def drafts(binary, deployment, root):
+    server.deployment = deployment
+    server.account = "owner"
+    server.source = "1"
+    server.summary = "Alpha"
+    server.assignee = None
+    server.component = "41"
+    server.unknown_create = False
+    env = dict(HOME=root, JIRA_CONFIG_DIR=root, JIRA_NO_COMPLETION="1",
+               JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment, TERM="xterm-256color")
+    path = Path(root, "state.db")
+    f6 = b"\x1b[17~"
+    delete = b"\x1b[3~"
+
+    def run(*steps, crash=False):
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (25, 115))
+            with subprocess.Popen([binary, "tui", "--project", "DEV"], env=env, cwd=root,
+                                  stdin=slave, stdout=slave, stderr=slave) as child, ExitStack() as cleanup:
+                cleanup.callback(child.kill)
+                output = until(master, b"\x1b[?25l")
+                for step in steps:
+                    for data in ([step] if step in (delete, f6) else [bytes([byte]) for byte in step]):
+                        os.write(master, data)
+                        output = until(master, b"\x1b[?25l")
+                if crash:
+                    deadline = time.monotonic() + 4
+                    while not rows():
+                        assert time.monotonic() < deadline, "Draft was not saved while idle"
+                        time.sleep(0.05)
+                    child.kill()
+                    child.wait(timeout=5)
+                    return output
+                os.write(master, b"\x03")
+                assert child.wait(timeout=5) == 0
+                return output
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def rows():
+        with sqlite3.connect(path) as db:
+            return db.execute("SELECT payload,uncertain FROM tui_drafts").fetchall()
+
+    writes.clear()
+    run(b"c\rDraft\t5\t7\tDetails", crash=True)
+    assert len(rows()) == 1 and "Details" in rows()[0][0] and "East" not in rows()[0][0]
+    with sqlite3.connect(path) as db:
+        ttl, = db.execute("SELECT expires-unixepoch() FROM tui_drafts").fetchone()
+        assert 604780 < ttl <= 604800
+    server.account = "other"
+    assert b"No drafts" in run(f6) and len(rows()) == 1
+    server.account = "owner"
+    assert b"Restore" in run()
+    run(f6, b"\r\x13")
+    assert not rows() and len(writes) == 1, (rows(), writes)
+    fields = writes.pop()[1]["fields"]
+    assert fields["summary"] == "Draft" and fields["customfield_10"] == 5 and fields["customfield_11"] == {"id": "7"}
+    run(b"\x10comment\rHello")
+    assert len(rows()) == 1 and not writes
+    run(f6, b"\r\x13")
+    assert not rows() and writes.pop()[0].endswith("/comment")
+    run(b"\x10edit\r!\tBody")
+    server.summary = "Changed"
+    output = run(f6, b"\r\x13")
+    assert b"changed" in output and not writes and len(rows()) == 1, output
+    run(f6, delete, delete)
+    assert not rows()
+    run(b"\x10edit fields\r\x1542")
+    run(f6, b"\r\x13")
+    assert not rows() and writes.pop()[1] == {"fields": {"components": [{"id": "42"}]}}
+    run(b"c\tTask")
+    assert len(rows()) == 1
+    run(f6, b"\r\x1b")
+    assert not rows()
+    run(b"\x10assign\rAlex")
+    assert not rows()
+    server.unknown_create = True
+    run(b"c\rUnknown\t1\t8\x13")
+    assert len(writes) == 1 and rows()[0][1] == 1
+    run(f6, b"\r\x13")
+    assert len(writes) == 1 and len(rows()) == 1
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE tui_drafts SET expires=unixepoch()-1")
+    run()
+    assert not rows()
+    Path(root, "config.toml").write_text("[tui]\nautosave = false\n")
+    run(b"\x10comment\rPrivate")
+    assert not rows()
+    writes.clear()
+    server.account = "my-id"
+
+
 writes = []
 requests = []
 completions = []
@@ -1297,4 +1393,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     restoration(binaries / "jira")
     navigation(binaries / "jira", "cloud", 150)
     navigation(binaries / "jrs", "dc", 70)
+    for binary, deployment in (("jira", "cloud"), ("jrs", "dc")):
+        with tempfile.TemporaryDirectory() as root:
+            drafts(binaries / binary, deployment, root)
     server.shutdown()

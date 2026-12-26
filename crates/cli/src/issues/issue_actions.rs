@@ -187,15 +187,23 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
                 if fields.is_empty() {
                     return Err("No readable choice fields.");
                 }
+                let original = Value::Object(
+                    fields
+                        .iter()
+                        .map(|f| (f.key.clone(), current[&f.key].clone()))
+                        .collect(),
+                );
                 return Ok(IssueReply::Fields(CreatePage {
                     project: key.rsplit_once('-').ok_or("Missing project.")?.0.into(),
                     fields,
                     note: "Only changed fields are saved.".into(),
-                    edit: Some((key.clone(), request.id, current.clone())),
+                    edit: Some((key.clone(), request.id, original)),
                     ..Default::default()
                 }));
             }
             Edit => {
+                form.original =
+                    json!({"summary":current["summary"],"description":current["description"]});
                 form.text = current["summary"]
                     .as_str()
                     .ok_or("Missing summary.")?

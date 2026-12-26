@@ -64,6 +64,16 @@ When creating an issue, editing its description or adding a comment, the TUI sho
 
 Press Ctrl+E to edit the current field in a temporary Markdown file. The CLI uses `VISUAL`, then `EDITOR`. Use a command that waits for the file to close, such as `code --wait`. A successful exit updates the draft. If the editor fails, the original text stays in the form. Review the draft and press Ctrl+S to submit.
 
+### Recover local drafts
+
+The TUI saves issue creation, Edit issue, Edit fields and comment forms after 350 ms of inactivity. Ctrl+C saves pending changes on exit. Esc cancels the form and discards its draft. Assignment, transitions and sprint actions do not create drafts.
+
+When you start the TUI with saved drafts, a reminder appears. Press F6 in the browser, choose a draft with ↑/↓ and press Enter to restore it. Review the values before pressing Ctrl+S. To delete a draft from the list, press Delete twice. If a submission has an unknown outcome, the draft stays locked. Check Jira before discarding it or starting another submission.
+
+Drafts can contain private text and original field values. They are stored unencrypted in `state.db` in the user configuration directory. The CLI checks the Jira account with `/myself` and separates drafts by site, deployment, profile and account. A successful submission removes the draft. Drafts expire seven days after the last save. The CLI removes expired rows when it next opens the draft store.
+
+Set `autosave = false` under `[tui]` to disable draft storage and recovery. This leaves existing drafts on disk. Read-only sessions and `--no-config` skip draft storage and recovery.
+
 ### Find field values
 
 Press Ctrl+Space in a choice field during creation, **Edit fields** or a transition. Type to filter, use ↑/↓ to highlight a result and press Enter to choose it. For multiple values, press Tab to toggle each result, then Enter to apply the selection to the draft. Esc closes the picker and keeps the previous value. Ctrl+S submits the form.

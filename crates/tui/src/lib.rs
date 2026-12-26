@@ -2,6 +2,7 @@ mod board;
 pub use board::{Board, BoardRequest, BoardTab, SPRINT_GROUPS};
 mod card_moves;
 mod create;
+mod drafts;
 mod markdown;
 mod picker;
 pub use picker::{Source, choice_id, choice_value, multiple, selectable};
@@ -55,6 +56,7 @@ pub enum Validation {
 }
 
 struct Browser {
+    drafts: drafts::Drafts,
     query: String,
     filter: String,
     draft: String,
@@ -103,6 +105,7 @@ fn label(row: &Value, key: &str) -> String {
 impl Browser {
     fn new(query: String, rows: Vec<Value>) -> Self {
         let mut state = Self {
+            drafts: Default::default(),
             query,
             filter: String::new(),
             draft: String::new(),
@@ -315,6 +318,10 @@ impl Browser {
             None if self.offer_reset && self.mode == Mode::Browse => {
                 " Filter unavailable. My issues shown. F2 Reset locally · Esc Keep".yellow()
             }
+            None if self.drafts.failed => {
+                " Local drafts unavailable. Changes may not be saved.".red()
+            }
+            None if self.drafts.available() => " F6 Restore local drafts".yellow(),
             None => info.yellow(),
         };
         frame.render_widget(Paragraph::new(message), second);
@@ -508,6 +515,7 @@ impl Browser {
         if let Some(p) = &self.picker {
             p.draw(frame)
         }
+        self.drafts.draw(frame);
     }
 
     fn edit(&mut self, key: KeyEvent) -> Action {
@@ -585,6 +593,9 @@ impl Browser {
         }
         self.feedback = None;
         self.created = None;
+        if self.drafts.open() {
+            return self.drafts.key(key.code);
+        }
         if let Some(mut draft) = self.markdown()
             && let Some(action) = draft.key(key)
         {
@@ -645,6 +656,10 @@ impl Browser {
         }
         if self.mode != Mode::Browse {
             return self.edit(key);
+        }
+        if key.code == F(6) {
+            self.drafts.show();
+            return Action::Stay;
         }
         if self.sidebar.focused {
             return self.sidebar.key(key.code);
@@ -748,6 +763,7 @@ impl Browser {
 }
 
 enum Action {
+    Resume,
     Editor,
     Stay,
     Quit,
@@ -809,6 +825,7 @@ pub struct View {
 }
 
 pub struct Start<W, P, T, M, I, R, C> {
+    pub drafts: Option<Result<jira_rs_cli_core::drafts::Store>>,
     pub create: C,
     pub rank: R,
     pub issue: I,
@@ -840,6 +857,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
     lookup: impl Fn(Lookup) -> F,
 ) -> Result<()> {
     let mut browser = Browser::new(start.view.query, start.view.rows);
+    browser.drafts.init(start.drafts);
     browser.project = start.view.project;
     browser.board = start.view.board;
     browser.read_only = start.read_only;
@@ -911,7 +929,16 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             browser.scroll_drag();
             continue;
         }
-        let action = if !interval.is_zero()
+        if let Some(wait) = browser.drafts.wait()
+            && (wait.is_zero() || !event::poll(wait)?)
+        {
+            browser.drafts.save(false);
+            if browser.drafts.failed {
+                continue;
+            }
+        }
+        let action = if !browser.drafts.open()
+            && !interval.is_zero()
             && browser.create.is_none()
             && browser.transfer.is_none()
             && browser.rank.is_none()
@@ -930,6 +957,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
+                Event::Mouse(_) if browser.drafts.open() => continue,
                 Event::Mouse(_) if browser.picker.is_some() => continue,
                 Event::Mouse(_) if browser.create.is_some() => continue,
                 Event::Mouse(mouse) if browser.transfer.is_some() => {
@@ -1003,10 +1031,38 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         if !browser.sidebar.loading {
             navigation = None;
         }
+        let submitting = match &action {
+            Action::Issue(req) => {
+                req.form.is_some() && matches!(req.action, IssueAction::Edit | IssueAction::Comment)
+            }
+            Action::Create(req) => {
+                matches!(req.as_ref(), CreateRequest::Continue(p) if p.edit.is_some() || p.kind.is_some())
+            }
+            _ => false,
+        };
+        if submitting {
+            browser.drafts.save(true);
+            if browser.drafts.failed && browser.drafts.active() {
+                let error = "Cannot update draft. Check local changes before saving.";
+                if let Some(dialog) = &mut browser.create {
+                    dialog.fail(error.into(), false)
+                }
+                if let Some(menu) = &mut browser.issue_menu {
+                    menu.fail(error, false)
+                }
+                continue;
+            }
+        }
         let mut saved = false;
         match action {
             Action::Stay => {}
+            Action::Resume => {
+                if browser.resume(&start.create).await.is_err() {
+                    browser.drafts.failed = true;
+                }
+            }
             Action::Editor => {
+                browser.drafts.save(false);
                 if let Some(mut draft) = browser.markdown() {
                     draft.external(&mut terminal, &mut screen)?;
                 }
@@ -1141,7 +1197,13 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     Err(error) => browser.save_error(error),
                 }
             }
-            Action::Quit => return Ok(()),
+            Action::Quit => {
+                browser.drafts.save(false);
+                if browser.drafts.failed && browser.drafts.active() {
+                    return Err("Could not save local changes.".into());
+                }
+                return Ok(());
+            }
             Action::Load(request) => {
                 browser.sidebar.loading = true;
                 navigation = Some((request.clone(), Box::pin(load(request))));
@@ -1198,6 +1260,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 last = Instant::now();
             }
         }
+        browser.track(saved);
         if saved {
             let refreshed = if let Some(board) = &browser.board {
                 open(Target::Board(board.request), false)
