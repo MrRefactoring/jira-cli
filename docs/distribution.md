@@ -18,6 +18,8 @@ The test packs both tarballs, installs them offline with scripts disabled, and c
 
 The manual Package rehearsal workflow uses six native runners and two Alpine Linux builds in Docker. It does not publish artifacts.
 
+On ARM64 Linux with musl, the workspace sets `CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics`. This lets the bundled D-Bus library use inline atomic operations without a GCC runtime helper. Set the same variable when building outside the workspace with GCC on this target.
+
 ## Prepare the first release
 
 1. Verify that `Cargo.lock` pins `jira` 0.6.1 from crates.io.
