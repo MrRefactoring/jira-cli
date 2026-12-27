@@ -701,8 +701,8 @@ def cached_labels(binary, deployment, root):
             os.close(master)
             os.close(slave)
 
-    def cache(action):
-        return json.loads(subprocess.check_output([binary, "--json", "cache", action], env=env, cwd=root))
+    def cache(*args):
+        return json.loads(subprocess.check_output([binary, "--json", "cache", *args], env=env, cwd=root))
 
     user = "acct:171" if deployment == "cloud" else "alice171"
     query = f'assignee = "{user}" AND fixVersion = 871 AND sprint = 871'
@@ -732,8 +732,21 @@ def cached_labels(binary, deployment, root):
     finally:
         release_slow.set()
     assert cache("status")["jqlLabels"] == 6
-    cache("clear")
-    assert cache("status")["jqlLabels"] == 0
+    for profile in ("work", "other"):
+        subprocess.check_output([binary, "field", "list", "-p", profile], env=env, cwd=root)
+    assert cache("status") == {"fieldCatalogs": 2, "jqlLabels": 6}
+    selection = ["--profile", "work", "--kind", "labels"]
+    expected = {"fieldCatalogs": 0, "jqlLabels": 5}
+    assert cache("status", *selection) == expected
+    assert cache("clear", *selection, "--dry-run") == expected
+    assert cache("clear", "-p", "wor%") == {"cleared": 0}
+    assert cache("clear", *selection) == {"cleared": 5}
+    assert cache("status", "-p", "work") == {"fieldCatalogs": 1, "jqlLabels": 0}
+    assert cache("status", "-p", "other") == {"fieldCatalogs": 1, "jqlLabels": 1}
+    assert cache("clear", "--kind", "fields") == {"cleared": 2}
+    assert cache("status") == {"fieldCatalogs": 0, "jqlLabels": 1}
+    assert cache("clear") == {"cleared": 1}
+    assert cache("status") == {"fieldCatalogs": 0, "jqlLabels": 0}
 
 
 def restoration(binary):

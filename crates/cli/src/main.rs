@@ -99,6 +99,8 @@ enum Cmd {
     Cache {
         #[arg(value_parser=["status","clear"])]
         action: String,
+        #[arg(long, value_parser=["fields","labels"], help = "Limit the selection to field catalogs or JQL labels")]
+        kind: Option<String>,
     },
     #[command(about = "Show SDK and catalog versions")]
     Version,
@@ -319,7 +321,7 @@ async fn run(cli: &Cli) -> Result<()> {
         Cmd::Filter { action } => filters::run(cli, action).await?,
         Cmd::Alias { action } => aliases::manage(cli, action)?,
         Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
-        Cmd::Cache { action } => fields::cache(cli, action)?,
+        Cmd::Cache { action, kind } => fields::cache(cli, action, kind.as_deref())?,
         Cmd::Version => {
             json!({"version":env!("CARGO_PKG_VERSION"),"sdk":"0.6.0","operations":generated::catalog().count()})
         }

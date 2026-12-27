@@ -178,6 +178,16 @@ impl Cache {
     }
 
     pub fn open() -> Result<Self> {
+        let cache = Self::connect()?;
+        cache
+            .db
+            .execute("DELETE FROM fields WHERE expires <= unixepoch()", [])?;
+        cache
+            .db
+            .execute("DELETE FROM jql_labels WHERE expires <= unixepoch()", [])?;
+        Ok(cache)
+    }
+    fn connect() -> Result<Self> {
         let dir = cache_dir()?;
         fs::create_dir_all(&dir)?;
         let lock = cache_lock(&dir)?;
@@ -205,23 +215,31 @@ impl Cache {
         )?;
         db.execute_batch("PRAGMA secure_delete=ON;")?;
         db.execute_batch(SCHEMA)?;
-        db.execute("DELETE FROM fields WHERE expires <= unixepoch()", [])?;
-        db.execute("DELETE FROM jql_labels WHERE expires <= unixepoch()", [])?;
         Ok(Self { db, _lock: lock })
     }
-    pub fn clear(&self) -> Result<usize> {
-        let tx = self.db.unchecked_transaction()?;
-        let removed =
-            tx.execute("DELETE FROM fields", [])? + tx.execute("DELETE FROM jql_labels", [])?;
+    pub fn manage(profile: Option<&str>, kind: Option<&str>, clear: bool) -> Result<(i64, i64)> {
+        let cache = Self::connect()?;
+        let tx = cache.db.unchecked_transaction()?;
+        let apply = |table: &str| -> Result<i64> {
+            let filter = "?1 IS NULL OR json_extract(scope, '$[2]') = ?1";
+            let count = tx.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE ({filter}) AND expires > unixepoch()"),
+                [profile],
+                |row| row.get(0),
+            )?;
+            if clear {
+                tx.execute(&format!("DELETE FROM {table} WHERE {filter}"), [profile])?;
+            }
+            Ok(count)
+        };
+        let counts = match kind {
+            Some("fields") => (apply("fields")?, 0),
+            Some("labels") => (0, apply("jql_labels")?),
+            None => (apply("fields")?, apply("jql_labels")?),
+            Some(_) => return Err("Unknown cache kind".into()),
+        };
         tx.commit()?;
-        Ok(removed)
-    }
-    pub fn label_count(&self) -> Result<i64> {
-        Ok(self.db.query_row(
-            "SELECT COUNT(*) FROM jql_labels WHERE expires>unixepoch()",
-            [],
-            |r| r.get(0),
-        )?)
+        Ok(counts)
     }
     pub fn label(&self, scope: &str, kind: &str, id: &str) -> Result<Option<String>> {
         Ok(self.db.query_row(
@@ -236,11 +254,6 @@ impl Cache {
             params![scope,kind,id,name],
         )?;
         Ok(())
-    }
-    pub fn count(&self) -> Result<i64> {
-        Ok(self
-            .db
-            .query_row("SELECT COUNT(*) FROM fields", [], |r| r.get(0))?)
     }
     fn load(&self, key: &str) -> Result<Option<Vec<Field>>> {
         let text: Option<String> = self

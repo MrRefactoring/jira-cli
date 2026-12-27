@@ -764,6 +764,14 @@ For Cloud automation without a saved profile, supply `JIRA_HOST`, `JIRA_TYPE=clo
 
 Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. If a cached lookup fails, `field view` refreshes the catalog once. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs and cached JQL names.
 
+Use `--profile` (`-p`) to select all accounts with that exact profile name. Without this flag, cache commands cover all profiles, including entries without a profile. Use `--kind fields` for field catalogs or `--kind labels` for JQL names. Omit `--kind` to select both. These commands work offline.
+
+```sh
+jira cache status -p work
+jira cache clear -p work --kind labels --dry-run
+jira cache clear -p work --kind labels
+```
+
 For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).
 
 See [distribution rehearsal](docs/distribution.md) for a local npm installation test. The npm packages are not published.

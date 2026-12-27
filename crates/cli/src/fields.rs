@@ -17,12 +17,13 @@ pub enum Action {
     },
     Refresh,
 }
-pub fn cache(cli: &Cli, action: &str) -> Result<Value> {
-    let db = Cache::open()?;
-    if action == "clear" && !cli.dry_run {
-        return Ok(json!({"cleared":db.clear()?}));
+pub fn cache(cli: &Cli, action: &str, kind: Option<&str>) -> Result<Value> {
+    let clear = action == "clear" && !cli.dry_run;
+    let (fields, labels) = Cache::manage(cli.profile.as_deref(), kind, clear)?;
+    if clear {
+        return Ok(json!({"cleared":fields + labels}));
     }
-    Ok(json!({"fieldCatalogs":db.count()?,"jqlLabels":db.label_count()?}))
+    Ok(json!({"fieldCatalogs":fields,"jqlLabels":labels}))
 }
 pub async fn run(cli: &Cli, action: &Action, no_cache: bool) -> Result<Value> {
     let p = resolve(cli)?;

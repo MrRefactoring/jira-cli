@@ -428,6 +428,18 @@ before approval.
 If recovery returns a replacement ID, confirm the new plan separately.
 .It Cm field , cache
 Inspect Jira fields and manage cached metadata.
+For cache status and clear, use
+.Fl p Ar profile
+to select all accounts with that exact profile name.
+Omit the flag to include all profiles and entries without a profile.
+Use
+.Fl Fl kind Cm fields
+for field catalogs or
+.Fl Fl kind Cm labels
+for JQL names.
+Omit the flag to include both.
+Preview the selection with
+.Cm jira cache clear Fl p Ar work Fl Fl kind Cm labels Fl Fl dry-run .
 .It Cm alias
 Inspect aliases or manage global definitions.
 .It Cm capabilities , schema
