@@ -1,6 +1,11 @@
 name: Package rehearsal
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Leave blank for rehearsal. Enter the exact version to request publication from master.
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -19,10 +24,27 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release --bins
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus
+          dbus-run-session -- bash -ec '
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            printf %s test | gnome-keyring-daemon --unlock --components=secrets
+            python3 crates/cli/tests/credentials.py target/release/jira
+          '
+      - if: runner.os == 'Windows'
+        run: python crates/cli/tests/credentials.py target/release/jira.exe
+      - if: runner.os == 'macOS'
+        run: python3 crates/cli/tests/credentials.py target/release/jira
       - run: npm --prefix npm test
-        if: runner.os != 'Windows'
-      - run: npm --prefix npm test -- ../target/release/jira.exe
-        if: runner.os == 'Windows'
+        env:
+          JIRA_PACKAGE_DIR: ../dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.runner }}
+          path: dist/
+          if-no-files-found: error
   musl:
     strategy:
       fail-fast: false
@@ -34,7 +56,12 @@ jobs:
       - uses: actions/checkout@v7
       - run: |
           docker run --rm -v "$PWD:/workspace" -w /workspace rust:alpine sh -ec '
-            apk add --no-cache build-base cmake perl pkgconf nodejs npm
+            apk add --no-cache build-base cmake perl pkgconf nodejs npm tar
             cargo build --locked --release --bins
-            npm --prefix npm test
+            JIRA_PACKAGE_DIR=../dist npm --prefix npm test
           '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-musl-${{ matrix.runner }}
+          path: dist/
+          if-no-files-found: error
