@@ -116,6 +116,9 @@ class Jira(BaseHTTPRequestHandler):
         if url.path in ("/rest/api/3/field", "/rest/api/2/field"):
             catalogs.append(url.path)
             return self.reply([
+                {"id": "customfield_12", "name": "Iteration", "custom": True,
+                 "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}},
+                {"id": "customfield_120", "name": "Iteration", "custom": True, "schema": {"type": "number"}},
                 {"id": "customfield_10", "name": "Points", "custom": True, "schema": {"type": "number"}},
                 {"id": "customfield_11", "name": "Deadline", "custom": True, "schema": {"type": "date"}},
                 {"id": "customfield_10234", "name": "Team lead", "custom": True, "schema": {"type": "user"}},
@@ -368,6 +371,7 @@ def until(fd, expected):
 
 
 def exercise(binary, command, deployment, path):
+    server.deployment = deployment
     env = dict(HOME=home, JIRA_CONFIG_DIR=home, JIRA_NO_COMPLETION="1",
                JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment,
                TERM="xterm-256color")
@@ -584,6 +588,26 @@ def exercise(binary, command, deployment, path):
                 special(b"\x1b[15~")
                 assert requests[-1] == ("validate", '"Team lead" = "acct:123"'), requests
                 assert len(catalogs) == 1, catalogs
+                special(f2, True)
+                keys(b"\x15project = DEV AND issuetype = Task", True)
+                special(f2)
+                requests.clear()
+                output = keys(b'a"Iteration"\t')
+                assert all(item in output for item in (b"cf[12]", b"cf[120]", b"sprint", b"number")), output
+                output = until(master, b"\x1b[?25l")
+                assert b"* cf[12]" in output and b"* cf[120]" not in output, output
+                meta = base.split("/jql")[0] + "/issue/createmeta/DEV/issuetypes"
+                assert requests == [(meta, ""), (meta + "/42", ""), (meta + "/42", "startAt=4")], requests
+                keys(b"\x1b")
+                output = keys(b"\t")
+                assert b"cf[120]" in output, output
+                special(b"\x1b[B")
+                keys(b"\r\t2")
+                special(b"\x1b[5~")
+                keys(b"\r")
+                special(b"\x1b[15~")
+                assert len(requests) == 4, requests
+                assert requests[-1] == ("validate", "(project = DEV AND issuetype = Task AND cf[120] = 3)"), requests
                 special(f2, True)
                 keys(b"\x15status CHANGED BY Alice BY Bob", True)
                 output = special(f2, True)

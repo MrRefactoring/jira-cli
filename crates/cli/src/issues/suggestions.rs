@@ -63,6 +63,17 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
                     .collect(),
             )
         }
+        Lookup::FieldContext(project, kind) => {
+            let (_, fields) = super::schema::create(profile, &project, &kind).await?;
+            Response::FieldContext(
+                fields
+                    .as_object()
+                    .ok_or("Missing field context")?
+                    .keys()
+                    .cloned()
+                    .collect(),
+            )
+        }
         Lookup::Fields => {
             Response::Fields(jira_rs_cli_core::fields::list(profile, false, true, None).await?)
         }

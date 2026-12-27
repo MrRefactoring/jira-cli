@@ -178,7 +178,11 @@ If you switch operators, clear any incompatible inputs before applying. Press En
 
 #### Choose a custom field editor
 
-The visual builder loads the field catalog from Jira and keeps it in memory for the session. Use a unique field name or a JQL identifier such as `cf[10234]`. If two fields have the same name, use the identifier. When Jira cannot supply a schema or the field type is unknown, enter the value manually.
+The visual builder loads the field catalog from Jira and keeps it in memory for the session. Use a unique field name or a JQL identifier such as `cf[10234]`. When Jira cannot supply a schema or the field type is unknown, enter the value manually.
+
+When custom fields share a name, type the name in Field and press Tab or Ctrl+Space. The chooser lists the field IDs and types. Use ↑/↓ and Enter to insert the selected ID. Esc keeps the original input. You can also type `cf[10234]` directly.
+
+For example, with `project = DEV AND issuetype = Task`, the chooser marks fields on the DEV Task creation screen with `*`. It uses a single project key or ID and issue type name or ID from equality conditions in the applicable branch. It requests Jira creation metadata only when the chooser has that context and caches the result for this session. A field can be searchable even if it is absent from the creation screen. All matches remain selectable, including when you lack permission to read that screen.
 
 | Field type | Value input |
 | --- | --- |

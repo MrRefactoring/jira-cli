@@ -64,8 +64,8 @@ impl FieldKind {
 
 #[derive(Default)]
 pub(super) struct Fields {
-    ids: HashMap<String, FieldKind>,
-    names: HashMap<String, Option<String>>,
+    ids: HashMap<String, (FieldKind, String)>,
+    names: HashMap<String, Vec<String>>,
 }
 
 impl Fields {
@@ -73,14 +73,21 @@ impl Fields {
         let mut catalog = Self::default();
         for field in fields {
             let id = field.id.to_ascii_lowercase();
-            catalog
-                .ids
-                .insert(id.clone(), FieldKind::schema(&field.schema));
+            let schema = &field.schema;
+            let kind = FieldKind::schema(schema);
+            let ty = if kind == FieldKind::Sprint {
+                "sprint".into()
+            } else if schema["type"] == "array" {
+                format!("{}[]", schema["items"].as_str().unwrap_or("unknown"))
+            } else {
+                schema["type"].as_str().unwrap_or("unknown").to_owned()
+            };
+            catalog.ids.insert(id.clone(), (kind, ty));
             catalog
                 .names
                 .entry(field.name.to_lowercase())
-                .and_modify(|v| *v = None)
-                .or_insert(Some(id));
+                .or_default()
+                .push(id);
         }
         catalog
     }
@@ -94,7 +101,32 @@ impl Fields {
         self.ids
             .get_key_value(key)
             .map(|(id, _)| id.as_str())
-            .or_else(|| self.names.get(name)?.as_deref())
+            .or_else(|| match self.names.get(name)?.as_slice() {
+                [id] => Some(id.as_str()),
+                _ => None,
+            })
+    }
+
+    pub fn duplicates(&self, name: &str) -> Vec<(String, String)> {
+        let Some(ids) = self.names.get(name) else {
+            return vec![];
+        };
+        if ids.len() < 2 || self.id(name).is_some() {
+            return vec![];
+        }
+        let mut choices = ids
+            .iter()
+            .filter_map(|id| {
+                let n = id.strip_prefix("customfield_")?;
+                if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                Some((id.clone(), self.ids[id].1.clone()))
+            })
+            .collect::<Vec<_>>();
+        choices.sort_unstable();
+        choices.dedup();
+        choices
     }
 
     pub fn resolve(&self, name: &str) -> FieldKind {
@@ -102,7 +134,7 @@ impl Fields {
             return FieldKind::Sprint;
         }
         if let Some(id) = self.id(name) {
-            return self.ids[id];
+            return self.ids[id].0;
         }
         match name {
             "created" | "createddate" | "updated" | "updateddate" | "due" | "duedate"

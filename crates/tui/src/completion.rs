@@ -21,6 +21,7 @@ pub struct Values {
 pub enum Lookup {
     Choices(super::Source, String),
     Assignees { key: String, query: String },
+    FieldContext(String, String),
     Fields,
     Catalog,
     Values(Values),
@@ -99,6 +100,7 @@ pub struct Catalog {
 }
 
 pub enum Response {
+    FieldContext(HashSet<String>),
     Fields(Vec<jira_rs_cli_core::fields::Field>),
     Catalog(Catalog),
     Values(Vec<Suggestion>),
@@ -108,6 +110,8 @@ pub enum Response {
 pub(super) struct Hints {
     pub(super) fields: super::field_kind::Fields,
     pub(super) fields_loaded: bool,
+    pub(super) chooser: Option<super::filters::chooser::Chooser>,
+    pub(super) contexts: std::collections::HashMap<(String, String), Option<HashSet<String>>>,
     catalog: Option<Catalog>,
     cache: VecDeque<(Values, Vec<Suggestion>)>,
     context: Option<Context>,
@@ -150,6 +154,7 @@ pub(super) fn literal(text: &str) -> String {
 
 impl Hints {
     pub fn close(&mut self) {
+        self.chooser = None;
         self.context = None;
         self.options.clear();
         self.selected = 0;
@@ -191,6 +196,15 @@ impl Hints {
     }
 
     pub fn request(&self) -> Option<(Lookup, Duration)> {
+        if let Some(chooser) = &self.chooser {
+            let pair = chooser.context.as_ref()?;
+            return (!self.contexts.contains_key(pair)).then(|| {
+                (
+                    Lookup::FieldContext(pair.0.clone(), pair.1.clone()),
+                    Duration::ZERO,
+                )
+            });
+        }
         let ctx = self.context.as_ref()?;
         if self.catalog.is_none() {
             return Some((Lookup::Catalog, Duration::ZERO));
@@ -208,6 +222,13 @@ impl Hints {
     pub fn receive(&mut self, request: Lookup, response: Option<Response>) {
         match request {
             Lookup::Assignees { .. } | Lookup::Choices(..) => return,
+            Lookup::FieldContext(project, kind) => {
+                let ids = match response {
+                    Some(Response::FieldContext(ids)) => Some(ids),
+                    _ => None,
+                };
+                self.contexts.insert((project, kind), ids);
+            }
             Lookup::Fields => {
                 self.fields_loaded = true;
                 if let Some(Response::Fields(fields)) = response {

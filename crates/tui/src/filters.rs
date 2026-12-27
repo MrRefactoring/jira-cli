@@ -1,4 +1,5 @@
 pub(super) mod calendar;
+pub(super) mod chooser;
 use super::field_kind::{self, FieldKind};
 use super::{
     Action, Browser, Mode, clean,
@@ -807,6 +808,9 @@ impl Builder {
             help,
         );
         frame.render_widget(Paragraph::new(keys).reversed(), footer);
+        if let Some(chooser) = &hints.chooser {
+            chooser.draw(frame, hints)
+        }
         if let Some(calendar) = &self.calendar {
             calendar.draw(frame)
         }
@@ -829,6 +833,10 @@ impl Browser {
         };
         builder.error = None;
         let mut action = Action::Stay;
+        if builder.choose_field(key, &mut self.hints) {
+            self.builder = Some(builder);
+            return Some(Action::Stay);
+        }
         if builder.calendar.is_some() {
             builder.calendar_key(key.code, &mut self.draft);
         } else if let Some(edit) = &mut builder.edit {
