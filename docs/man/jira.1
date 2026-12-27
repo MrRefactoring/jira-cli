@@ -1,0 +1,553 @@
+.Dd December 22, 2026
+.Dt JIRA 1
+.Os
+.Sh NAME
+.Nm jira ,
+.Nm jrs
+.Nd work with Jira Cloud and Data Center
+.Sh SYNOPSIS
+.Nm
+.Op Ar options
+.Ar command
+.Op Ar arguments ...
+.Nm
+.Cm issue
+.Ar action
+.Op Ar key
+.Op Ar options ...
+.Nm
+.Cm api
+.Ar surface group action
+.Op Ar arguments ...
+.Sh DESCRIPTION
+.Nm
+uses the selected profile to communicate directly with Jira.
+.Nm jrs
+runs the same commands under an alternate name.
+Use
+.Fl Fl help
+after a command to list its options.
+.Pp
+For issue lists, the default is a table in a terminal and JSON in a pipe.
+Diagnostics go to standard error.
+.Sh OPTIONS
+.Bl -tag -width "--read-only"
+.It Fl p Ar profile , Fl Fl profile Ar profile
+Select a named profile.
+.It Fl Fl config Ar file
+Read project settings from one file.
+.It Fl Fl no-config
+Ignore saved profiles and project settings for issue requests.
+Use environment variables for the connection.
+.It Fl Fl offline
+Prevent network access.
+Use an explicit issue key and field IDs for offline request previews.
+.It Fl Fl no-input
+Disable interactive selection of issue keys.
+.It Fl Fl read-only
+Block requests that require write confirmation.
+.It Fl Fl dry-run
+Preview a change.
+The CLI can read metadata, issue summaries or current issue values.
+Previews can contain private information.
+.It Fl y , Fl Fl yes
+Confirm a change.
+A read-only profile still blocks writes.
+.It Fl Fl json
+Request JSON output.
+.It Fl Fl compact
+Write JSON without indentation.
+.El
+.Sh COMMANDS
+.Bl -tag -width "capabilities"
+.It Cm init
+Use
+.Fl Fl host Ar url
+to create a user profile.
+Use
+.Fl Fl local
+to create
+.Pa .jira.toml
+in the current directory.
+Optionally set a project and an existing profile name.
+The command does not overwrite a project file.
+Use
+.Fl Fl ci
+to check the host, deployment and authentication variables.
+This check does not change files or contact Jira.
+.It Cm auth , config
+Manage credentials or inspect settings.
+.It Cm migrate
+Preview settings from ankitpokhrel or rvben.
+Select the source interactively or specify
+.Fl Fl from Ar source .
+Outside an interactive terminal, the source is required.
+Use
+.Fl Fl file Ar path
+to override the source path and
+.Fl Fl from-profile Ar name
+to select a named rvben profile.
+Use
+.Fl Fl profile Ar name
+to name the new profile.
+Add
+.Fl Fl yes
+to save it without changing the active profile or copying credentials.
+On Linux, this CLI and rvben use the same default configuration path.
+If the paths match, migration stops with exit status 12.
+Set
+.Ev JIRA_CONFIG_DIR
+to a separate directory for the import and later commands.
+Existing plans stay in their original directory.
+.It Cm doctor
+Check local settings, server access and authentication.
+Use
+.Fl Fl offline
+for local checks only or
+.Fl Fl check Cm server | authentication
+to select one network check.
+The JSON report goes to standard output even on failure.
+The first failure sets the exit status.
+.Fl Fl strict
+returns 12 for warnings alone.
+.Fl Fl report
+omits the user name, Jira version and backup path.
+Use
+.Fl Fl fix
+to preview a local field cache repair without contacting Jira.
+Add
+.Fl Fl yes
+to save a backup of a corrupt cache and replace it with an empty database.
+.Fl Fl dry-run
+prevents changes even with confirmation.
+.It Cm query
+List or view effective local queries.
+Use
+.Cm set Ar name jql
+or
+.Cm remove Ar name
+to change the user configuration.
+Project queries take precedence.
+.It Cm filter
+List visible Cloud filters or Data Center favourites.
+Use a numeric ID for view, edit and delete.
+Create requires
+.Fl Fl name
+and
+.Fl Fl jql .
+Cloud uses the default sharing scope.
+Edit accepts a name, JQL or description.
+A Cloud edit reads the current name if you omit it.
+Preview writes with
+.Fl Fl dry-run
+and confirm with
+.Fl Fl yes .
+.It Cm tui
+Browse assigned issues on first use, then
+restore the last saved search for the site and profile.
+Explicit search filters take precedence.
+The browser saves structured filters, local query names and Jira filter IDs.
+Free text and raw JQL leave the saved search unchanged.
+Use
+.Fl Fl no-config
+to skip restoration and saving.
+If a restored Jira filter is unavailable, the browser shows assigned issues.
+Press F2 to forget the local search or Esc to keep it for the next launch.
+Use
+.Cm issue list Fl Fl tui
+to keep the configured list defaults.
+Press Tab to focus the sidebar, including on narrow terminals.
+Enter expands a section, collapses it, or opens the selected item.
+Press r to reload a section or Esc to return to the issues.
+Press [ to toggle sidebar visibility.
+In the sidebar, press / to search a section and Enter to apply.
+An empty search clears the term.
+Esc cancels an edit or pending request.
+Move down to the last loaded item to fetch the next page of boards,
+Cloud projects or Cloud filters.
+Favorites lists favorite Jira filters.
+Jira filters lists visible Cloud filters or accepts a Data Center filter ID.
+Boards opens Kanban columns or all active Scrum sprints.
+Click a tab or press 1 for Board, 2 for List, 3 for Backlog,
+or 4 for Sprints on Scrum boards.
+On the Sprints tab, Active and Future start expanded.
+Closed loads when you expand it.
+Enter toggles a group or opens the selected sprint's issues.
+Esc returns from those issues to the selected sprint.
+Refresh updates only expanded groups.
+Press c to create an issue from a list, board or backlog, even when empty.
+Check the project, type and optional template.
+Enter template variables as NAME=value, one per line.
+Ctrl+S loads the creation fields.
+Review required fields and any prefilled sprint ID.
+F2 toggles additional fields, Tab changes fields and Ctrl+U clears a value.
+On the fields screen, Ctrl+S creates the issue and Esc discards the form.
+Press a or right-click an issue on a board, list or backlog for its menu.
+Ctrl+P searches the same commands.
+View details, copy the key or link, or open the issue in a browser.
+Writable profiles also allow editing, transitions, assignment and comments.
+Use Tab to switch between the summary and Markdown description.
+Markdown fields show a live preview at 104 columns or more.
+Press F4 for a read-only preview at any width.
+Scroll with the arrow or page keys and return with F4 or Esc.
+Ctrl+E opens the current draft in VISUAL or EDITOR.
+Use an editor command that waits until you close the file.
+Review changes in the form before submitting with Ctrl+S.
+The TUI saves creation, editing and comment drafts locally in state.db.
+Drafts contain unencrypted field values and expire after seven days.
+Ctrl+C keeps pending changes and Esc cancels the form.
+Press F6 in the browser to list drafts for this profile and Jira account.
+Enter restores a draft and Delete twice discards it.
+A successful submission removes the draft.
+If a submission outcome is unknown, check Jira before discarding the draft.
+Set autosave = false under [tui] to disable draft storage and recovery.
+Choose Edit fields for choices, numbers, dates and date-times.
+The CLI merges independent Markdown line changes in the description.
+If changes overlap, compare the original, local and Jira values.
+For each conflicting field, press l to keep local or j to accept Jira.
+Esc cancels the choices and returns to the original draft.
+After reviewing your choices, press Ctrl+S to check Jira again and save.
+Press Ctrl+Space to search a choice field in any of these forms.
+Type to filter and use the arrow keys to select a result.
+For multiple values, press Tab to toggle each result.
+Enter applies the selection to the form and Esc cancels the selection.
+You can also enter IDs directly, separated by commas for multiple values.
+In a form, Page Up and Page Down adjust a number by one.
+F4 opens the calendar for date fields.
+Date-times use the computer's time zone and include the UTC offset.
+In Assign issue, type two characters to search eligible users.
+Press Enter or Tab to choose a result, or enter an account ID or DC username.
+F2 selects yourself and F3 selects unassignment.
+Clearing the input never unassigns an issue.
+Ctrl+U clears a field, Ctrl+S submits and Esc cancels.
+On a Scrum board, choose Move to sprint from an issue menu or Ctrl+P.
+Search active and future sprints by name or ID.
+Move to backlog removes the issue from all active and future sprints.
+Review the source and destination, then press Ctrl+S to submit or Esc to cancel.
+On Board or Backlog, use Shift+Up/Down to rank against a visible neighbor.
+Drag onto another issue in the same column or backlog to reorder it.
+Use Move before or Move after to find a target by key or summary.
+Enter opens the preview, Ctrl+S submits and Esc cancels.
+Changing rank can affect other boards that share the same field.
+Drag a Kanban card to a column marked with a green arrow.
+Hold the pointer at the board edge to scroll horizontally.
+Release to review the transition or press Esc to cancel.
+On Kanban, press m for destinations or Shift+Left/Right for a neighbor.
+Select a transition and press Enter to review it.
+A single adjacent transition opens directly for review.
+Use Tab to cycle through required fields, Ctrl+S to submit and Esc to cancel.
+On Sprints, press a or right-click a row for actions.
+Ctrl+P searches the same commands.
+Use Tab to change fields, Ctrl+U to clear a field and Ctrl+S to save.
+Start and completion require a separate y confirmation.
+Before completion, review the sprint name and counts for all visible issues.
+Statuses in the selected board's rightmost column count as complete.
+If the counts change at confirmation, reopen the dialog.
+Jira handles unfinished issues.
+Press n or Esc to cancel.
+Read-only profiles hide write actions.
+Board and List share the loaded issues.
+Refresh keeps a manually selected tab.
+Use s and Shift+S to cycle between individual sprints and the combined view.
+With no active sprint, the browser opens the backlog.
+Use the left and right arrows to change columns and the up and down
+arrows to select a card.
+Enter opens the card details.
+The browser restores the board by ID and checks the active sprint again.
+Use / for a local filter and Ctrl+F to edit JQL.
+Press F2 to switch between JQL and visual filters.
+Press F7 in either editor between edits to manage saved Jira filters.
+Press / to search visible filters by name on Cloud or favorites on Data Center.
+Press f to browse favorites and filter them locally.
+On Cloud, press F8 on a selected or open filter to change your favorites.
+Press y to confirm or Esc to cancel.
+This action leaves the JQL and sharing settings intact.
+It requires a writable profile and a known favorite status.
+Use Up and Down to select a filter by ID, name and owner.
+Down at the end of a Cloud search page loads more results.
+Enter replaces the draft with the selected JQL.
+Esc returns to the menu.
+The editor shows unknown edit access when Jira omits the permission.
+For a view-only filter, save a copy to keep your changes.
+Press o and enter an ID to replace the draft with saved JQL.
+Press n to create a filter.
+For an opened filter, press u to update its JQL or c to save a copy.
+Use Up and Down to review long queries before confirming.
+Press y to confirm a write or Esc to cancel.
+New filters and copies use the default sharing settings in Jira.
+If the name or JQL changed in Jira, reopen the filter or save a copy.
+Read-only profiles can open filters.
+Unsupported expressions stay in JQL mode.
+Use the arrows to select a row and Enter to edit it.
+Press a or o to add an AND or OR condition to the selection.
+Select a child to nest conditions and press n to toggle NOT.
+Space switches the group operator or sort direction.
+Press s to add a sort key and Shift+Up or Shift+Down to reorder it.
+Delete removes the selected row or group.
+In a rule, Tab switches inputs and Ctrl+Space requests suggestions.
+Enter applies the edit and Esc cancels it.
+For =, !=, IN and NOT IN, press F3 in the value input to search Jira.
+Use the arrows to highlight a value and Tab to toggle it.
+Enter applies the selection and Esc keeps the draft.
+Multiple values use IN or NOT IN.
+A single value restores = or !=.
+Edit functions and special values directly in JQL.
+For WAS, WAS NOT, WAS IN, WAS NOT IN and CHANGED, use Tab to reach
+BY, AFTER, BEFORE, ON and the two DURING dates.
+Fill both dates or leave both blank.
+CHANGED uses optional FROM and TO inputs instead of a main value.
+F3 also switches between the single and list forms of WAS and WAS NOT.
+Use Ctrl+U to clear incompatible inputs after changing operators.
+Repeated history predicates stay in JQL mode.
+The visual builder keeps Jira field metadata in memory for the session.
+Filter rows show known names followed by dimmed IDs.
+The active input and JQL retain the original values.
+The builder uses suggestions and looks up missing user, version and
+sprint names in the background.
+If a lookup fails, the ID stays visible.
+The CLI caches retrieved names in plain text in
+.Pa cache.db
+for one hour per site, deployment, profile and account.
+With
+.Fl Fl no-config
+or an unconfirmed account, names stay in memory for the session.
+Use
+.Cm jira cache status
+to check the counts and
+.Cm jira cache clear
+to remove saved names and field catalogs across all profiles.
+When custom fields share a name, press Tab or Ctrl+Space in Field.
+Use the arrows and Enter to insert a field ID such as cf[10234].
+Esc keeps the original input.
+With one project and issue type in the current branch, an asterisk marks
+fields on the Jira creation screen.
+The picker keeps all matches and caches creation metadata for this session.
+Enter values manually if the schema is unavailable.
+Page Up and Page Down adjust numeric values by one.
+F4 searches users, options, versions, components and projects.
+Press F4 in a date comparison or history date input.
+Use d for dates, t for time and p for relative presets.
+Arrows change the selection.
+Page Up and Page Down change the month.
+In time mode, Space toggles time, Left and Right change hours,
+and Up and Down change minutes.
+Enter applies the selection.
+Esc cancels it.
+With =, a period replaces the condition with two bounds.
+In DURING, a period fills both dates.
+In a sprint comparison, F4 selects
+.Fn openSprints
+and preserves negation.
+In the visual builder, F5 validates and Ctrl+S searches Jira.
+Suggestions appear automatically or with Ctrl+Space.
+Use the arrow keys to select a suggestion and Enter or Tab to insert it.
+Suggestions show a name and its JQL value when they differ.
+Only the JQL value is inserted.
+Esc dismisses the menu.
+With the menu closed, Enter runs the query.
+After 300 ms, Jira receives the field and value fragment for suggestions.
+Press F5 to validate the draft on Jira and keep editing.
+Ctrl+Enter also validates the query if the terminal distinguishes it from Enter.
+In the issue list press r to refresh or q to quit.
+The tui feature is enabled by default.
+.It Cm issue
+List, view, create, edit, assign, transition, move or delete issues.
+For list, select one of
+.Fl Fl query Ar local-name ,
+.Fl Fl filter Ar id-or-name
+or
+.Fl Fl jql Ar expression .
+Define local queries in [issue.queries].
+Filter names require an online lookup and an exact match.
+Data Center checks favourites only.
+Use a numeric filter ID to resolve duplicate names or preview JQL offline.
+Use
+.Fl Fl open
+with view or list to open an issue or search in the browser.
+With create, the browser opens after the issue and attachments are saved.
+A dry run never opens the browser.
+In an interactive terminal, creation asks for missing required fields.
+Online previews can read project metadata.
+Use
+.Fl Fl no-input
+to skip these questions.
+Writes still require
+.Fl Fl yes .
+For creation, select a built-in or configured template with
+.Fl Fl template Ar name .
+Repeat
+.Fl Fl var Ar NAME=VALUE
+to supply variables.
+Input fields and explicit flags override the template.
+For creation and editing, use
+.Fl Fl editor
+to edit the YAML summary and Markdown description in
+.Ev VISUAL
+or
+.Ev EDITOR .
+On Data Center, use
+.Fl Fl description-format Cm wiki
+or
+.Fl Fl description-format Cm plain
+to edit the original string directly.
+In Markdown, preserve ADF and wiki markers.
+Removing a marker requires
+.Fl Fl allow-lossy
+on edit.
+If the issue changes during editing, review the saved draft.
+Use
+.Cm issue attach
+to upload files.
+For Markdown images, use
+.Fl Fl upload-assets
+with
+.Fl Fl description-file
+on creation or
+.Fl Fl body-file
+on a comment.
+Review the local files with
+.Fl Fl dry-run
+before you confirm.
+Use
+.Cm issue transitions
+to find available transition IDs.
+.It Cm status
+Show the current branch and its issue keys.
+Use
+.Cm issue start
+to create a local branch or
+.Cm issue checkout
+to select an existing branch.
+Use an explicit key or
+.Fl Fl from-branch
+for changes.
+.It Cm plan
+Inspect saved deletion, transition, edit, assignment and move plans.
+Use
+.Cm issue delete Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review a deletion plan.
+Select all subtasks explicitly.
+The CLI checks subtask relationships again.
+It deletes children before parents.
+An unconfirmed deletion stops the plan without a retry.
+For transitions, select a destination status with
+.Fl Fl to Ar STATUS
+or a transition with
+.Fl Fl id Ar ID .
+Review a saved plan with
+.Cm issue transition Fl Fl apply-plan Ar ID Fl Fl dry-run .
+A plan expires after 24 hours.
+Use
+.Cm issue move Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review a move plan.
+Use
+.Cm issue assign Fl Fl apply-plan Ar ID Fl Fl dry-run
+to review an assignment plan.
+For edits, check the strategy and reason with
+.Cm issue edit Fl Fl apply-plan Ar ID Fl Fl dry-run
+before approval.
+If recovery returns a replacement ID, confirm the new plan separately.
+.It Cm field , cache
+Inspect Jira fields and manage cached metadata.
+For cache status and clear, use
+.Fl p Ar profile
+to select all accounts with that exact profile name.
+Omit the flag to include all profiles and entries without a profile.
+Use
+.Fl Fl kind Cm fields
+for field catalogs or
+.Fl Fl kind Cm labels
+for JQL names.
+Omit the flag to include both.
+Preview the selection with
+.Cm jira cache clear Fl p Ar work Fl Fl kind Cm labels Fl Fl dry-run .
+.It Cm alias
+Inspect aliases or manage global definitions.
+.It Cm capabilities , schema
+Inspect available APIs and command flags without a connection.
+Use
+.Cm schema issue create
+or
+.Cm schema issue edit
+for static CLI arguments.
+Add
+.Fl Fl live
+to read Jira field metadata in jiraFields.
+For creation, specify
+.Fl Fl project Ar project
+and
+.Fl Fl type Ar name-or-id
+or configure defaults.
+For edits, supply an issue key or ID.
+.It Cm api
+Run one SDK operation or supply a relative request path.
+A generated operation returns one response by default.
+Use
+.Fl Fl all
+to request all items when the command supports pagination.
+.It Cm completion
+Use
+.Cm install , status
+or
+.Cm uninstall
+with
+.Fl Fl shell Ar shell
+to manage user completion files for both command names.
+Use
+.Fl Fl activate
+with Bash to load completions from .bashrc.
+To print a script, supply the shell name and optionally
+.Fl Fl dynamic
+for API operations and flags.
+.It Cm version
+Show the CLI version, SDK version and operation count.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width "JIRA_CONFIG_DIR"
+.It Ev JIRA_CONFIG_DIR
+Directory for config.toml and state.db.
+.It Ev JIRA_CACHE_DIR
+Directory for cache.db.
+.It Ev JIRA_NO_COMPLETION
+Set to 1 to skip automatic completion setup.
+.It Ev JIRA_PROFILE
+Name of the selected profile.
+.It Ev JIRA_HOST
+Base URL of the Jira site.
+.It Ev JIRA_TYPE
+Deployment type, either cloud or dc.
+.It Ev JIRA_EMAIL , JIRA_API_TOKEN
+Cloud authentication for CI.
+.It Ev JIRA_PAT
+Data Center personal access token.
+.It Ev JIRA_USERNAME , JIRA_PASSWORD
+Data Center basic authentication.
+.It Ev JIRA_PROJECT
+Default project key.
+.El
+.Sh FILES
+.Bl -tag -width ".jira.toml"
+.It Pa .jira.toml
+Project settings from the repository root to the working directory.
+Outside a repository, the CLI checks only the working directory.
+.El
+.Sh EXIT STATUS
+Zero indicates command success.
+Inspect the result status for pending tasks and plans that require confirmation.
+Code 4 indicates a permission or policy error.
+Code 10 indicates a partial change.
+Check Jira before you repeat the request.
+Code 13 indicates missing confirmation.
+Code 14 indicates an unsupported operation.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+jira schema cloud issues get
+jira schema issue create --project OPS --type Bug --live
+jira schema issue edit OPS-42 --live
+jira issue list --project OPS --limit 20 --json
+jira issue edit OPS-42 --add labels=triage --dry-run
+jira issue attach OPS-42 --attach report.pdf --dry-run
+jira issue move OPS-42 --project QA --type 10002 --dry-run
+.Ed
+.Sh SEE ALSO
+.Lk https://github.com/MrRefactoring/jira-cli "Jira CLI documentation"

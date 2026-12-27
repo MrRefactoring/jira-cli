@@ -7,9 +7,13 @@ Milestones are acceptance gates. Version numbers follow tested functionality.
 3. Implement profiles, authentication, diagnostics, safety, cache, state, stable errors and output formats.
 4. Validate generated commands, discovery, schema, pagination and shell completion. Track upstream changes through reviewed pull requests.
 5. Deliver issue search and editing, JQL, custom fields, text conversion, attachments and interactive flows.
-6. Verify Cloud authentication requirements, Data Center and Cloud scenarios, package installation and documentation. Require maintainer approval before publishing.
+6. Verify OS credential storage, Data Center and Cloud scenarios, package installation and documentation. Require maintainer approval before publishing.
 
-Later milestones cover bulk recovery, Git workflows, product-specific commands, migration helpers, optional TUI and a stable 1.0 contract.
+## Implementation progress
+
+The 0.1.0 candidate includes Git branch workflows, streaming attachments, Markdown images and resumable JQL move plans for Cloud. The optional TUI supports issue creation and editing, board and sprint views, draft recovery, visual JQL editing and saved Jira filters.
+
+The workspace pins `jira` 0.6.1 from crates.io. The TUI enables `jql-parser`. Complete the [distribution checks](distribution.md) on all eight targets and obtain maintainer approval before publishing.
 
 ## Performance targets
 
