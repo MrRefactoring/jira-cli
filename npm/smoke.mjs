@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { strict as assert } from 'node:assert';
+import { fileURLToPath } from 'node:url';
 import manifest from './package.json' with { type: 'json' };
 
 const libc = process.platform === 'linux'
@@ -16,13 +17,14 @@ const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpat
 });
 
 try {
-  const source = resolve(process.argv[2] ?? '../target/release/jira');
+  const source = resolve(process.argv[2] ?? (process.platform === 'win32' ? '../target/release/jira.exe' : '../target/release/jira'));
   const native = join(root, 'native');
   await mkdir(work);
   await writeFile(join(work, 'package.json'), '{"name":"test-install","private":true}');
   execFileSync(process.execPath, ['stage.mjs', target, source, native]);
   const pack = dir => npm('pack', dir, '--silent', '--ignore-scripts').trim();
-  npm('install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', pack(process.cwd()), pack(native));
+  const platformPackage = pack(native);
+  npm('install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', pack(process.cwd()), platformPackage);
   const license = await readFile(new URL('../LICENSE', import.meta.url), 'utf8');
   for (const pkg of [manifest.name, `@jira.js/cli-${target}`]) {
     assert.equal(await readFile(join(work, 'node_modules', pkg, 'LICENSE'), 'utf8'), license);
@@ -64,6 +66,15 @@ try {
   const mismatch = spawnSync(process.execPath, [launcher, 'version'], { encoding: 'utf8' });
   assert.equal(mismatch.status, 1);
   assert.ok(mismatch.stderr.includes(`${packageName}@${manifest.version}`));
+  if (process.env.JIRA_PACKAGE_DIR) {
+    const output = resolve(process.env.JIRA_PACKAGE_DIR);
+    await mkdir(output, { recursive: true });
+    await copyFile(join(work, platformPackage), join(output, platformPackage));
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    const archive = join(output, `jira-cli-${manifest.version}-${target}.tar.gz`);
+    execFileSync('tar', ['-czf', archive, 'LICENSE', 'README.md', 'CHANGELOG.md', 'docs/man/jira.1',
+      '-C', 'target/release', 'jira' + ext, 'jrs' + ext], { cwd: fileURLToPath(new URL('../', import.meta.url)) });
+  }
   console.log(`Verified ${manifest.name}@${manifest.version} on ${target}`);
 } finally {
   await rm(root, { recursive: true, force: true });
