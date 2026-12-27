@@ -92,6 +92,27 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path in ("/rest/api/3/user", "/rest/api/2/user"):
+            cloud = "/3/" in url.path
+            user = parse_qs(url.query)["accountId" if cloud else "username"][0]
+            server.labels.append((user, time.monotonic()))
+            return self.reply({"accountId" if cloud else "name": user, "displayName": "Morgan"})
+        if url.path == "/rest/agile/1.0/sprint/871":
+            server.labels.append(("sprint", time.monotonic()))
+            return self.reply({"id": 871, "name": "Cyclone"})
+        if re.fullmatch(r"/rest/api/[23]/version/87[1234]", url.path):
+            version = url.path.split("/")[-1]
+            server.labels.append((version, time.monotonic()))
+            if version == "874":
+                slow_started.set()
+                release_slow.wait(timeout=10)
+                return
+            if version == "872":
+                self.send_response(429)
+                self.send_header("Retry-After", "1")
+                self.end_headers()
+                return
+            return self.reply({"id": version, "name": "Orchid" if version == "871" else "Violet"})
         if url.path.endswith("/board/7/project"):
             requests.append((url.path, None))
             return self.reply({"values": [{"key": k} for k in server.projects], "total": len(server.projects), "isLast": True})
@@ -640,6 +661,79 @@ def exercise(binary, command, deployment, path):
     finally:
         os.close(master)
         os.close(slave)
+
+
+def cached_labels(binary, deployment, root):
+    server.deployment = deployment
+    host = f"http://127.0.0.1:{server.server_port}"
+    env = dict(HOME=root, JIRA_CONFIG_DIR=root, JIRA_CACHE_DIR=root, JIRA_NO_COMPLETION="1",
+               JIRA_HOST=host, JIRA_TYPE=deployment, TERM="xterm-256color")
+    Path(root, "config.toml").write_text("".join(
+        f'[profiles.{name}]\nhost = "{host}"\ntype = "{deployment}"\n' for name in ("work", "other")))
+
+    def run(query="sprint = 871", expected=b"Cyclone", profile="work"):
+        server.labels = []
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (25, 150))
+            args = ["-p", profile] if profile else ["--no-config"]
+            with subprocess.Popen([binary, "tui", "--jql", query, *args], env=env, cwd=root,
+                                  stdin=slave, stdout=slave, stderr=slave) as child:
+                try:
+                    until(master, b"Quit")
+                    os.write(master, b"\x06")
+                    until(master, b"\x1b[?25h")
+                    os.write(master, b"\x1bOQ")
+                    if expected is None:
+                        output = until(master, b"\x1b[?25l")
+                        assert slow_started.wait(timeout=5), server.labels
+                    else:
+                        output = until(master, expected)
+                    os.write(master, b"\x1b")
+                    until(master, b"Quit")
+                    os.write(master, b"q")
+                    assert child.wait(timeout=5) == 0
+                    return output
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def cache(action):
+        return json.loads(subprocess.check_output([binary, "--json", "cache", action], env=env, cwd=root))
+
+    user = "acct:171" if deployment == "cloud" else "alice171"
+    query = f'assignee = "{user}" AND fixVersion = 871 AND sprint = 871'
+    for lookups in ([user, "871", "sprint"], []):
+        output = run(query)
+        assert b"Morgan" in output and b"Orchid" in output, output[-700:]
+        assert [label for label, _ in server.labels] == lookups, server.labels
+    assert cache("status")["jqlLabels"] == 3
+    with sqlite3.connect(Path(root, "cache.db")) as db:
+        db.execute("UPDATE jql_labels SET expires=unixepoch()-1 WHERE kind='sprint'")
+    run(query)
+    assert [label for label, _ in server.labels] == ["sprint"]
+    run(profile="other")
+    assert len(server.labels) == 1
+    server.account = "other-id"
+    run()
+    assert len(server.labels) == 1
+    server.account = "my-id"
+    run(profile=None)
+    assert len(server.labels) == 1 and cache("status")["jqlLabels"] == 5
+    run("fixVersion IN (872, 873)", b"Violet")
+    assert server.labels[1][1] - server.labels[0][1] >= 1
+    slow_started.clear()
+    release_slow.clear()
+    try:
+        run("fixVersion = 874", None)
+    finally:
+        release_slow.set()
+    assert cache("status")["jqlLabels"] == 6
+    cache("clear")
+    assert cache("status")["jqlLabels"] == 0
 
 
 def restoration(binary):
@@ -1668,4 +1762,6 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
     for binary, deployment in (("jira", "cloud"), ("jrs", "dc")):
         with tempfile.TemporaryDirectory() as root:
             drafts(binaries / binary, deployment, root)
+        with tempfile.TemporaryDirectory() as root:
+            cached_labels(binaries / binary, deployment, root)
     server.shutdown()

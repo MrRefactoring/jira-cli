@@ -19,6 +19,7 @@ pub struct Values {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
+    Label(Entity),
     Choices(super::Source, String),
     Assignees { key: String, query: String },
     FieldContext(String, String),
@@ -99,7 +100,15 @@ pub struct Catalog {
     pub functions: Vec<Suggestion>,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum Entity {
+    User(String),
+    Sprint(i64),
+    Version(i64),
+}
+
 pub enum Response {
+    Label(String),
     FieldContext(HashSet<String>),
     Fields(Vec<jira_rs_cli_core::fields::Field>),
     Catalog(Catalog),
@@ -112,6 +121,7 @@ pub(super) struct Hints {
     pub(super) fields_loaded: bool,
     pub(super) chooser: Option<super::filters::chooser::Chooser>,
     pub(super) contexts: std::collections::HashMap<(String, String), Option<HashSet<String>>>,
+    resolved: std::collections::HashMap<Entity, Option<String>>,
     labels: std::collections::HashMap<(String, String, String), String>,
     catalog: Option<Catalog>,
     cache: VecDeque<(Values, Vec<Suggestion>)>,
@@ -173,6 +183,53 @@ impl Hints {
         ))
     }
 
+    fn entity(&self, field: &str, predicate: Option<&str>, raw: &str) -> Option<Entity> {
+        use super::field_kind::FieldKind;
+        let field = unquote(field.trim()).to_lowercase();
+        let kind = if predicate.is_some_and(|p| p.eq_ignore_ascii_case("BY")) {
+            FieldKind::User
+        } else {
+            match field.as_str() {
+                "assignee" | "reporter" | "creator" | "watcher" | "voter" => FieldKind::User,
+                "fixversion" | "fixversions" | "affectedversion" | "affectedversions"
+                | "versions" => FieldKind::Version,
+                _ => self.fields.resolve(&field),
+            }
+        };
+        let id = super::picker::Picker::literal_key(raw)?;
+        match kind {
+            FieldKind::User
+                if id.len() <= 256
+                    && !id
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | ',')) =>
+            {
+                Some(Entity::User(id))
+            }
+            FieldKind::Sprint | FieldKind::Version => {
+                let n = id.parse::<i64>().ok()?;
+                if n <= 0 || n.to_string() != id {
+                    return None;
+                }
+                Some(if kind == FieldKind::Sprint {
+                    Entity::Sprint(n)
+                } else {
+                    Entity::Version(n)
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn missing(&self, field: &str, predicate: Option<&str>, raw: &str) -> Option<Entity> {
+        let entity = self.entity(field, predicate, raw)?;
+        (!self.resolved.contains_key(&entity)
+            && !self
+                .labels
+                .contains_key(&self.value_key(field, predicate, raw)?))
+        .then_some(entity)
+    }
+
     pub fn remember(&mut self, field: &str, predicate: Option<&str>, item: &Suggestion) {
         if let Some(label) = &item.label
             && let Some(key) = self.value_key(field, predicate, &item.value)
@@ -183,7 +240,11 @@ impl Hints {
 
     pub fn value_label(&self, field: &str, predicate: Option<&str>, raw: &str) -> Option<&str> {
         let key = self.value_key(field, predicate, raw)?;
-        self.labels.get(&key).map(String::as_str)
+        self.labels.get(&key).map(String::as_str).or_else(|| {
+            self.resolved
+                .get(&self.entity(field, predicate, raw)?)?
+                .as_deref()
+        })
     }
 
     pub fn field_label(&self, raw: &str) -> Option<&str> {
@@ -272,6 +333,13 @@ impl Hints {
     pub fn receive(&mut self, request: Lookup, response: Option<Response>) {
         match request {
             Lookup::Assignees { .. } | Lookup::Choices(..) => return,
+            Lookup::Label(entity) => {
+                let name = match response {
+                    Some(Response::Label(name)) => Some(name),
+                    _ => None,
+                };
+                self.resolved.insert(entity, name);
+            }
             Lookup::FieldContext(project, kind) => {
                 let ids = match response {
                     Some(Response::FieldContext(ids)) => Some(ids),

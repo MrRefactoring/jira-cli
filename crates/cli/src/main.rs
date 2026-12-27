@@ -95,7 +95,7 @@ enum Cmd {
         #[arg(long, global = true)]
         no_cache: bool,
     },
-    #[command(about = "Inspect or clear local field metadata")]
+    #[command(about = "Inspect or clear local field metadata and JQL labels")]
     Cache {
         #[arg(value_parser=["status","clear"])]
         action: String,

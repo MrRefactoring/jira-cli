@@ -49,7 +49,11 @@ pub fn find<'a>(fields: &'a [Field], name: &str) -> Result<&'a Field> {
     Ok(first)
 }
 
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS fields(scope TEXT PRIMARY KEY, expires INTEGER NOT NULL, payload TEXT NOT NULL)";
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS fields(scope TEXT PRIMARY KEY, expires INTEGER NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS jql_labels(
+    scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
+    expires INTEGER NOT NULL, PRIMARY KEY(scope,kind,id)
+);";
 
 pub struct Cache {
     db: Connection,
@@ -178,13 +182,60 @@ impl Cache {
         fs::create_dir_all(&dir)?;
         let lock = cache_lock(&dir)?;
         lock.try_lock_shared()?;
-        let db = Connection::open(dir.join("cache.db"))?;
+        #[cfg(unix)]
+        let dir = dir.canonicalize()?;
+        let path = dir.join("cache.db");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+                return Err("Expected a regular cache file".into());
+            }
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        let db = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch("PRAGMA secure_delete=ON;")?;
         db.execute_batch(SCHEMA)?;
         db.execute("DELETE FROM fields WHERE expires <= unixepoch()", [])?;
+        db.execute("DELETE FROM jql_labels WHERE expires <= unixepoch()", [])?;
         Ok(Self { db, _lock: lock })
     }
     pub fn clear(&self) -> Result<usize> {
-        Ok(self.db.execute("DELETE FROM fields", [])?)
+        let tx = self.db.unchecked_transaction()?;
+        let removed =
+            tx.execute("DELETE FROM fields", [])? + tx.execute("DELETE FROM jql_labels", [])?;
+        tx.commit()?;
+        Ok(removed)
+    }
+    pub fn label_count(&self) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) FROM jql_labels WHERE expires>unixepoch()",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn label(&self, scope: &str, kind: &str, id: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row(
+            "SELECT name FROM jql_labels WHERE scope=?1 AND kind=?2 AND id=?3 AND expires>unixepoch()",
+            params![scope,kind,id],
+            |r|r.get(0),
+        ).optional()?)
+    }
+    pub fn save_label(&self, scope: &str, kind: &str, id: &str, name: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO jql_labels(scope,kind,id,name,expires) VALUES (?1,?2,?3,?4,unixepoch()+3600)",
+            params![scope,kind,id,name],
+        )?;
+        Ok(())
     }
     pub fn count(&self) -> Result<i64> {
         Ok(self

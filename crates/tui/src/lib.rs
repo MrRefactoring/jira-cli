@@ -24,7 +24,7 @@ mod sprint_transfer;
 pub use sprint_transfer::{SprintRef, SprintTransfer};
 mod sprints;
 use completion::Hints;
-pub use completion::{Catalog, Lookup, Response, Suggestion, Values};
+pub use completion::{Catalog, Entity, Lookup, Response, Suggestion, Values};
 use jira::jql::parser::{TokenKind, parse};
 pub use navigation::{Entry, NavPage, NavRequest, Section, Target};
 use ratatui::{
@@ -935,8 +935,13 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             match &browser.issue_menu {
                 Some(menu) => menu.lookup(),
                 None => browser.hints.request().or_else(|| {
-                    (browser.builder.is_some() && !browser.hints.fields_loaded)
-                        .then_some((Lookup::Fields, Duration::ZERO))
+                    let builder = browser.builder.as_ref()?;
+                    if !browser.hints.fields_loaded {
+                        return Some((Lookup::Fields, Duration::ZERO));
+                    }
+                    builder
+                        .missing_label(&browser.hints)
+                        .map(|id| (Lookup::Label(id), Duration::ZERO))
                 }),
             }
         };

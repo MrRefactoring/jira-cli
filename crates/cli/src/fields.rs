@@ -22,7 +22,7 @@ pub fn cache(cli: &Cli, action: &str) -> Result<Value> {
     if action == "clear" && !cli.dry_run {
         return Ok(json!({"cleared":db.clear()?}));
     }
-    Ok(json!({"fieldCatalogs":db.count()?}))
+    Ok(json!({"fieldCatalogs":db.count()?,"jqlLabels":db.label_count()?}))
 }
 pub async fn run(cli: &Cli, action: &Action, no_cache: bool) -> Result<Value> {
     let p = resolve(cli)?;

@@ -1,9 +1,14 @@
+mod labels;
 use super::{Profile, Result};
 use jira_rs_cli_tui::{Catalog, Lookup, Response, Source, Suggestion};
+pub(super) use labels::Labels;
 use serde_json::Value;
 
-pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Response> {
-    let client = profile.client(&profile.deployment)?;
+pub(super) async fn lookup(
+    profile: &Profile,
+    labels: &Labels,
+    request: Lookup,
+) -> Result<Response> {
     let dc = profile.deployment == "dc";
     let request = match request {
         Lookup::Choices(Source::Sprints(None), prefix) => Lookup::Values(jira_rs_cli_tui::Values {
@@ -13,7 +18,12 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
         }),
         other => other,
     };
+    if let Lookup::Label(entity) = request {
+        return labels.lookup(profile, entity).await;
+    }
+    let client = profile.client(&profile.deployment)?;
     Ok(match request {
+        Lookup::Label(_) => unreachable!(),
         Lookup::Choices(source, query) => Response::Values(choices(profile, source, query).await?),
         Lookup::Assignees { key, query } => {
             if profile.read_only || !super::valid_identifier(&key) {

@@ -108,6 +108,7 @@ struct Row {
     negated: bool,
     kind: Kind,
     parts: Vec<String>,
+    references: Vec<(usize, String)>,
 }
 
 impl Row {
@@ -221,12 +222,42 @@ fn collect(
             .collect(),
         _ => return None,
     };
+    let mut references = vec![];
+    if node.kind == Kind::Comparison {
+        for child in node.children.iter().skip(2) {
+            let mut add = |index, item: &Node| {
+                let raw = &source[item.span.clone()];
+                if item.kind == Kind::Literal
+                    && !raw.eq_ignore_ascii_case("empty")
+                    && !raw.eq_ignore_ascii_case("null")
+                {
+                    references.push((index, raw.to_owned()));
+                }
+            };
+            match child.kind {
+                Kind::List => {
+                    for item in &child.children {
+                        add(2, item)
+                    }
+                }
+                Kind::Predicate => {
+                    let value = child.children.first()?;
+                    let name = source[child.span.start..value.span.start].trim();
+                    if let Some(i) = (3..=5).find(|&i| LABELS[i].eq_ignore_ascii_case(name)) {
+                        add(i, value)
+                    }
+                }
+                _ => add(2, child),
+            }
+        }
+    }
     let index = rows.len();
     rows.push(Row {
         span,
         core: node.span.clone(),
         kind: node.kind,
         parent,
+        references,
         depth,
         negated,
         parts,
@@ -520,6 +551,17 @@ impl Edit {
 }
 
 impl Builder {
+    pub fn missing_label(&self, hints: &Hints) -> Option<super::Entity> {
+        if self.edit.is_some() {
+            return None;
+        }
+        self.rows.iter().find_map(|row| {
+            row.references.iter().find_map(|(i, raw)| {
+                hints.missing(&row.parts[0], (*i >= 3).then_some(LABELS[*i]), raw)
+            })
+        })
+    }
+
     pub fn pick(&mut self, value: String, count: usize) {
         let Some(edit) = self.edit.as_mut() else {
             return;
@@ -1250,5 +1292,22 @@ mod tests {
         assert_eq!(edit.text().as_deref(), Some("status IN (Open, Closed)"));
         edit.parts[2] = "(Open) OR project = DEV".into();
         assert_eq!(edit.text(), None);
+    }
+
+    #[test]
+    fn resolves_each_entity_once_and_skips_functions_and_free_text() {
+        use crate::{Entity, Lookup};
+        let mut hints = Hints::default();
+        let builder = Builder::parse("assignee IN (alice, currentUser(), alice) AND status CHANGED BY bob AND sprint IN (71,71) AND fixVersion = 71 AND summary ~ secret").unwrap();
+        for entity in [
+            Entity::User("alice".into()),
+            Entity::User("bob".into()),
+            Entity::Sprint(71),
+            Entity::Version(71),
+        ] {
+            assert_eq!(builder.missing_label(&hints), Some(entity.clone()));
+            hints.receive(Lookup::Label(entity), None);
+        }
+        assert_eq!(builder.missing_label(&hints), None);
     }
 }

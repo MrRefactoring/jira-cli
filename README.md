@@ -182,7 +182,9 @@ The visual builder loads the field catalog from Jira and keeps it in memory for 
 
 The builder shows known names first and dims the IDs in parentheses. For example, a row can show **Team lead** (`cf[10234]`) = **Alice Smith** (`"acct:123"`). The JQL stays `cf[10234] = "acct:123"`. The focused input shows the exact text you can edit.
 
-Names for selected users, versions and sprints come from suggestions in the current session. If the name is unknown, the builder shows the ID. Displaying the row makes no extra Jira requests.
+The visual builder uses names from suggestions first. For an existing query, it looks up missing user, version and sprint names in the background. Each lookup sends an identifier to Jira. You can keep editing while the builder waits. If a lookup fails, the ID stays visible for this session.
+
+The CLI caches names from background lookups for one hour per site, deployment, profile and account. The local SQLite file `cache.db` stores these names, including user display names, in plain text. With `--no-config` or an unconfirmed account, names stay in memory for the session. Use `jira cache status` to check the counts and `jira cache clear` to remove saved names and field catalogs across all profiles.
 
 When custom fields share a name, type the name in Field and press Tab or Ctrl+Space. The chooser lists the field IDs and types. Use ↑/↓ and Enter to insert the selected ID. Esc keeps the original input. You can also type `cf[10234]` directly.
 
@@ -341,7 +343,7 @@ jira doctor --fix
 jira doctor --fix --yes
 ```
 
-The first command shows the plan if the cache is corrupt. The second checks the cache again, saves the original as `cache.db.*.bak` in the same directory and replaces it with an empty database. The next field lookup can fetch fresh data. The backup can contain private field metadata. The CLI prints the backup path unless you use `--report`.
+The first command shows the plan if the cache is corrupt. The second checks the cache again, saves the original as `cache.db.*.bak` in the same directory and replaces it with an empty database. The next field lookup can fetch fresh data. The backup can contain private field metadata and cached JQL names. The CLI prints the backup path unless you use `--report`.
 
 A missing or healthy cache needs no action. The CLI stops if it encounters an active cache lock, a SQLite journal or an access error. Close other cache users before retrying. `--dry-run` prevents changes even with `--yes`. Repair leaves profiles, credentials and `state.db` untouched.
 
@@ -760,7 +762,7 @@ The CLI sends authenticated requests directly to the configured Jira site or the
 
 For Cloud automation without a saved profile, supply `JIRA_HOST`, `JIRA_TYPE=cloud`, `JIRA_EMAIL` and `JIRA_API_TOKEN` in the process environment. The CLI does not persist the environment token.
 
-Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. If a cached lookup fails, `field view` refreshes the catalog once. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs.
+Use `jira field search points` to find fields. Use `jira field view customfield_10016` to disambiguate a name. The field catalog expires after one hour. If a cached lookup fails, `field view` refreshes the catalog once. The cache key includes the account, site and profile. Run `jira field refresh` to replace it, `jira field list --no-cache` to skip it, or `jira cache clear` to remove all local field catalogs and cached JQL names.
 
 For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).
 

@@ -281,8 +281,20 @@ Repeated history predicates stay in JQL mode.
 The visual builder keeps Jira field metadata in memory for the session.
 Filter rows show known names followed by dimmed IDs.
 The active input and JQL retain the original values.
-Names for selected users, versions and sprints come from suggestions
-in the current session.
+The builder uses suggestions and looks up missing user, version and
+sprint names in the background.
+If a lookup fails, the ID stays visible.
+The CLI caches retrieved names in plain text in
+.Pa cache.db
+for one hour per site, deployment, profile and account.
+With
+.Fl Fl no-config
+or an unconfirmed account, names stay in memory for the session.
+Use
+.Cm jira cache status
+to check the counts and
+.Cm jira cache clear
+to remove saved names and field catalogs across all profiles.
 When custom fields share a name, press Tab or Ctrl+Space in Field.
 Use the arrows and Enter to insert a field ID such as cf[10234].
 Esc keeps the original input.

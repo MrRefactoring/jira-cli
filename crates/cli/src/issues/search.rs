@@ -156,23 +156,28 @@ impl Search {
             if remember {
                 jira_rs_cli_core::screen::save(&p, &filters)?;
             }
+            let labels = super::suggestions::Labels::default();
+            if cli.no_config {
+                labels.memory_only()
+            }
             let drafts = if cli.no_config
                 || p.read_only
                 || settings.as_ref().and_then(|t| t.autosave) == Some(false)
             {
                 None
             } else {
-                Some(crate::auth::current_user(&p).await.and_then(|me| {
-                    let user = if p.deployment == "dc" {
-                        me["key"]
-                            .as_str()
-                            .filter(|v| !v.is_empty())
-                            .or_else(|| me["name"].as_str())
-                    } else {
-                        me["accountId"].as_str()
-                    };
-                    jira_rs_cli_core::drafts::Store::open(&p, user.ok_or("Missing user identity")?)
-                }))
+                Some(
+                    crate::auth::current_user(&p)
+                        .await
+                        .inspect_err(|_| labels.memory_only())
+                        .and_then(|me| {
+                            let user = labels.identify(&p, &me);
+                            jira_rs_cli_core::drafts::Store::open(
+                                &p,
+                                user.ok_or("Missing user identity")?,
+                            )
+                        }),
+                )
             };
             return jira_rs_cli_tui::browse(
                 jira_rs_cli_tui::Start {
@@ -205,7 +210,7 @@ impl Search {
                     Ok(rows)
                 },
                 async |query| validate(&p, query).await,
-                |request| super::suggestions::lookup(&p, request),
+                |request| super::suggestions::lookup(&p, &labels, request),
             )
             .await;
         }
