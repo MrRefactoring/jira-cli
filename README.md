@@ -174,6 +174,23 @@ In the Operator input, press Ctrl+U and enter `WAS`, `WAS NOT`, `WAS IN`, `WAS N
 
 If you switch operators, clear any incompatible inputs before applying. Press Enter to apply the condition and F5 to validate it with Jira. See the [Cloud](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) and [Data Center](https://confluence.atlassian.com/jirasoftwareserver/advanced-searching-operators-reference-939938745.html) operator references for supported fields.
 
+#### Pick a date, time or relative period
+
+Press F4 in Value for a date comparison such as `created >=`, or in AFTER, BEFORE, ON or either DURING input. For custom dates, use a field ID such as `cf[10234]` or a quoted name. The picker also opens for custom fields of other types. Use F5 to check the query with Jira.
+
+| Key | Action |
+| --- | --- |
+| d | Use ←/→ for days, ↑/↓ for weeks and Page Up/Page Down for months. |
+| t | Use Space to toggle time, ←/→ for hours and ↑/↓ for minutes. |
+| p | Select a preset with ↑/↓ or Home/End. |
+| Enter / Esc | Apply the selection or return to the unchanged draft. |
+
+The calendar opens on the existing date or the computer's local date. Jira interprets an absolute value such as `"2026-03-20 09:30"` in your Jira time zone. Relative values such as `startOfWeek()` and `endOfMonth()` stay in JQL and are evaluated when you search.
+
+With `=`, select Today, Yesterday, Last 7 days, This week or This month to replace the condition in the visual builder with a range. For example, Last 7 days on `updated` creates `(updated >= "-7d" AND updated <= now())`. In DURING, a period fills both dates. For a single date or boundary, press Enter again to apply the edited rule. Ctrl+S runs the search.
+
+In the `sprint` value input, F4 inserts `sprint IN openSprints()` or preserves a negative comparison with `NOT IN`. This can match multiple active sprints. Add a project filter to narrow the results.
+
 #### Combine conditions
 
 For example, start with `project = OPS`. Press `a` and add `status = Open`. With the status row selected, press `o` and add `priority = High`. The resulting query is `(project = OPS AND (status = Open OR priority = High))`.

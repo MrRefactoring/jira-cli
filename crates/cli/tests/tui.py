@@ -502,7 +502,7 @@ def exercise(binary, command, deployment, path):
                 assert b"FROM" in output and b"TO" in output, output
                 keys(b"\t\tIn Review\tDone\tcurrentUser()\t\t\t\tstartOfWeek()")
                 output = keys(b"\r")
-                assert b"both dates" in output, output
+                assert b"DURING requ" in output and b"dates." in output, output
                 keys(b"\tendOfWeek()\r")
                 changed = 'status CHANGED FROM "In Review" TO Done BY currentUser() DURING (startOfWeek(), endOfWeek())'
                 special(b"\x1b[15~")
@@ -513,6 +513,34 @@ def exercise(binary, command, deployment, path):
                 keys(b"astatus\t\x15WAS NOT\tIn Review\t\tstartOfMonth()\r")
                 keys(b"\r\t\t")
                 select_values([b"\t"], 'status WAS NOT IN ("In Review", "In Progress") AFTER startOfMonth()')
+                special(f2, True)
+                f4 = b"\x1bOS"
+                keys(b'\x15created = "2024-02-28 09:30"', True)
+                special(f2)
+                keys(b"\r\t\t")
+                output = special(f4)
+                assert b"2024-02" in output and b"Presets" in output, output
+                special(b"\x1b[C")
+                keys(b"t")
+                special(b"\x1b[A")
+                keys(b"\r\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", 'created = "2024-02-29 09:31"'), requests
+                keys(b"\r\t\t")
+                special(f4)
+                keys(b"p")
+                special(b"\x1b[B")
+                keys(b"\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", '(created >= startOfDay("-1d") AND created <= endOfDay("-1d"))'), requests
+                special(f2, True)
+                keys(b"\x15", True)
+                special(f2)
+                keys(b"asprint\t\t")
+                special(f4)
+                keys(b"\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", "sprint IN openSprints()"), requests
                 special(f2, True)
                 keys(b"\x15status CHANGED BY Alice BY Bob", True)
                 output = special(f2, True)

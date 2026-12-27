@@ -1610,6 +1610,7 @@ dependencies = [
 name = "jira-rs-cli-tui"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "jira",
  "jira-rs-cli-core",
  "pulldown-cmark",

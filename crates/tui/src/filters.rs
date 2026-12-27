@@ -1,9 +1,11 @@
+mod calendar;
 use super::{
     Action, Browser, Mode, clean,
     completion::{Hints, literal},
     issue_actions::edit_value,
     picker::Picker,
 };
+use calendar::{Calendar, Choice};
 use jira::jql::parser::{Kind, Node, parse};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -182,6 +184,7 @@ pub(super) struct Builder {
     order: Option<Range<usize>>,
     index: usize,
     edit: Option<Edit>,
+    calendar: Option<Calendar>,
     error: Option<&'static str>,
 }
 
@@ -235,6 +238,54 @@ impl Edit {
                     }
             })
             .collect()
+    }
+
+    fn field(&self) -> String {
+        self.parts[0]
+            .trim()
+            .trim_matches(['"', '\''])
+            .to_ascii_lowercase()
+    }
+
+    fn date_input(&self) -> bool {
+        if self.focus >= 6 {
+            return true;
+        }
+        if self.focus != 2 || !matches!(self.parts[1].trim(), "=" | "!=" | "<" | ">" | "<=" | ">=")
+        {
+            return false;
+        }
+        let field = self.field();
+        matches!(
+            field.as_str(),
+            "created"
+                | "createddate"
+                | "updated"
+                | "updateddate"
+                | "due"
+                | "duedate"
+                | "resolved"
+                | "resolutiondate"
+                | "lastviewed"
+                | "worklogdate"
+                | "created date"
+                | "updated date"
+                | "due date"
+                | "resolution date"
+        ) || field.starts_with("cf[")
+            || field.starts_with("customfield_")
+            || self.parts[0].trim().starts_with(['"', '\''])
+    }
+
+    fn sprint_input(&self) -> bool {
+        self.selection_operators().is_some()
+            && self.field() == "sprint"
+            && !operator(&self.parts[1]).starts_with("WAS")
+    }
+
+    fn set_value(&mut self, value: String) {
+        self.cursor = value.len();
+        self.parts[self.focus] = value;
     }
 
     fn selection_operators(&self) -> Option<(&'static str, &'static str)> {
@@ -495,6 +546,11 @@ impl Builder {
             );
             return;
         };
+        self.apply_condition(query, text);
+    }
+
+    fn apply_condition(&mut self, query: &mut String, text: String) {
+        let edit = self.edit.as_ref().unwrap();
         let row = self.rows.get(self.index);
         match edit.change {
             Change::Replace => self.update(query, row.unwrap().core.clone(), &text, self.index),
@@ -535,6 +591,40 @@ impl Builder {
                 let added =
                     usize::from(!row.group() || row.negated || (row.kind == Kind::Or) != or);
                 self.update(query, row.span.clone(), &replacement, index + added);
+            }
+        }
+    }
+
+    fn calendar_key(&mut self, code: KeyCode, query: &mut String) {
+        if code == KeyCode::Esc {
+            self.calendar = None;
+            return;
+        }
+        let Some(choice) = self.calendar.as_mut().unwrap().key(code) else {
+            return;
+        };
+        self.calendar = None;
+        let edit = self.edit.as_mut().unwrap();
+        match choice {
+            Choice::Value(v) => edit.set_value(v),
+            Choice::Period(lo, hi) if edit.focus >= 9 => {
+                edit.parts[9] = lo.into();
+                edit.parts[10] = hi.into();
+                edit.cursor = edit.parts[edit.focus].len();
+            }
+            Choice::Period(lo, hi) => {
+                let mut parts = edit.parts.clone();
+                parts[1] = ">=".into();
+                parts[2] = lo.into();
+                let mut condition = Edit::new(edit.change, parts);
+                let lower = condition.text();
+                condition.parts[1] = "<=".into();
+                condition.parts[2] = hi.into();
+                if let (Some(a), Some(b)) = (lower, condition.text()) {
+                    self.apply_condition(query, format!("({a} AND {b})"));
+                } else {
+                    self.error = Some("Check the date field and clear incompatible inputs.")
+                }
             }
         }
     }
@@ -689,7 +779,11 @@ impl Builder {
                 0,
             );
             (
-                if edit.selection_operators().is_some() {
+                if edit.date_input() {
+                    "F4 Date & time · Ctrl+Space Suggest · Ctrl+U Clear · Tab Next"
+                } else if edit.sprint_input() {
+                    "F4 Open sprints · F3 Select values · Ctrl+Space Suggest · Tab Next"
+                } else if edit.selection_operators().is_some() {
                     "F3 Select values · Ctrl+Space Suggest · Ctrl+U Clear · Tab Next"
                 } else if inputs.len() > 3 {
                     "Tab Next · Ctrl+Space Suggest · Ctrl+U Clear · Leave unused inputs blank"
@@ -715,6 +809,9 @@ impl Builder {
             help,
         );
         frame.render_widget(Paragraph::new(keys).reversed(), footer);
+        if let Some(calendar) = &self.calendar {
+            calendar.draw(frame)
+        }
     }
 }
 impl Browser {
@@ -734,8 +831,18 @@ impl Browser {
         };
         builder.error = None;
         let mut action = Action::Stay;
-        if let Some(edit) = &mut builder.edit {
-            if key.code == F(3) && edit.selection_operators().is_some() {
+        if builder.calendar.is_some() {
+            builder.calendar_key(key.code, &mut self.draft);
+        } else if let Some(edit) = &mut builder.edit {
+            if key.code == F(4) && edit.date_input() {
+                self.hints.close();
+                let periods = edit.focus >= 9 || (edit.focus == 2 && edit.parts[1].trim() == "=");
+                builder.calendar = Some(Calendar::new(&edit.parts[edit.focus], periods));
+            } else if key.code == F(4) && edit.sprint_input() {
+                self.hints.close();
+                edit.parts[1] = edit.selection_operators().unwrap().1.into();
+                edit.set_value("openSprints()".into());
+            } else if key.code == F(3) && edit.selection_operators().is_some() {
                 self.hints.close();
                 self.picker = edit.picker();
                 if self.picker.is_none() {
@@ -931,6 +1038,53 @@ mod tests {
         );
         edit.parts[1] = "=".into();
         assert!(edit.text().is_none());
+    }
+
+    #[test]
+    fn applies_periods_inside_a_group_or_during() {
+        use KeyCode::*;
+        for (raw, keys, expected) in [
+            (
+                "project = DEV OR created = now() ORDER BY key",
+                vec![
+                    End,
+                    Up,
+                    Enter,
+                    Tab,
+                    Tab,
+                    F(4),
+                    Char('p'),
+                    Home,
+                    Down,
+                    Down,
+                    Enter,
+                ],
+                r#"project = DEV OR (created >= "-7d" AND created <= now()) ORDER BY key"#,
+            ),
+            (
+                "status CHANGED",
+                vec![Enter, BackTab, F(4), Char('p'), Down, Enter, Enter],
+                r#"status CHANGED DURING (startOfDay("-1d"), endOfDay("-1d"))"#,
+            ),
+            (
+                "sprint != 37",
+                vec![Enter, Tab, Tab, F(4), Enter],
+                "sprint NOT IN openSprints()",
+            ),
+            (
+                "updated >= startOfWeek()",
+                vec![Enter, Tab, Tab, F(4), Char('d'), Right, Esc, Enter],
+                "updated >= startOfWeek()",
+            ),
+        ] {
+            let mut browser = Browser::new(raw.into(), vec![]);
+            browser.key(KeyEvent::new(Char('f'), KeyModifiers::CONTROL));
+            browser.key(F(2).into());
+            for key in keys {
+                browser.key(key.into());
+            }
+            assert_eq!(browser.draft, expected);
+        }
     }
 
     #[test]
