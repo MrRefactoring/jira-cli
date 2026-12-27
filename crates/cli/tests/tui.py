@@ -202,6 +202,8 @@ class Jira(BaseHTTPRequestHandler):
             return self.reply({"accountId" if "/3/" in url.path else "name": getattr(server, "account", "my-id")})
         if url.path.endswith("/filter/favourite"):
             requests.append((url.path, None))
+            if getattr(server, "picker_filters", None):
+                return self.reply(server.picker_filters)
             return self.reply([{"name": "Release", "id": "51"}])
         if url.path.endswith("/issue/DEV-1/transitions"):
             assert parse_qs(url.query)["expand"] == ["transitions.fields"]
@@ -339,6 +341,12 @@ class Jira(BaseHTTPRequestHandler):
             requests.append((url.path, params))
             offset = int(params["startAt"][0])
             assert params["maxResults"] == ["50"]
+            if url.path.endswith("/filter/search") and "expand" in params:
+                assert params["expand"] == ["owner,favourite,isWritable"]
+                assert params.get("filterName") == ["oper"] and params.get("isSubstringMatch") == ["true"]
+                rows = server.picker_filters[1:]
+                return self.reply({"values": rows[offset:offset+1], "startAt": offset,
+                                   "isLast": offset == 1, "total": 2})
             field = {"/rest/api/3/project/search": "query",
                      "/rest/api/3/filter/search": "filterName",
                      "/rest/agile/1.0/board": "name"}[url.path]
@@ -745,6 +753,60 @@ def saved_filters(binary, deployment, root):
         finally:
             os.close(master)
             os.close(slave)
+
+
+def filter_picker(binary, deployment, root):
+    server.deployment = deployment
+    env = dict(HOME=root, JIRA_CONFIG_DIR=root, JIRA_CACHE_DIR=root, JIRA_NO_COMPLETION="1",
+               JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment, TERM="xterm-256color")
+    cloud = deployment == "cloud"
+    access = "isWritable" if cloud else "editable"
+    server.picker_filters = [
+        {"id": "810", "name": "Release"},
+        {"id": "811", "name": "Operations", "owner": {"displayName": "Morgan"}, access: True},
+        {"id": "812", "name": "Operations", "owner": {"displayName": "Riley"}, access: False, "favourite": True},
+    ]
+    server.saved = dict(id="812", name="Operations", jql="project = OPS")
+    writes.clear()
+    requests.clear()
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (25, 144))
+        with subprocess.Popen([binary, "tui", "--no-config"], env=env, cwd=root,
+                              stdin=slave, stdout=slave, stderr=slave) as child:
+            def step(keys, expected):
+                os.write(master, keys)
+                return until(master, expected)
+
+            try:
+                until(master, b"Quit")
+                step(b"\x06", b"\x1b[?25h")
+                step(b"\x1b[18~f", b"unknown")
+                step(b"missing", b"matching")
+                step(b"\x15OPER", b"Morgan")
+                step(b"\x1b", b"Esc Return")
+                step(b"/oper", b"Morgan")
+                step(b"\x1b[B", b"Riley")
+                step(b"\r", b"Filter opened")
+                step(b"\x15project = NEW\x1b[18~", b"Riley")
+                step(b"u", b"instead.")
+                assert not writes
+                step(b"\x1b", b"\x1b[?25h")
+                step(b"\x1b", b"Quit")
+                os.write(master, b"q")
+                assert child.wait(timeout=5) == 0
+                paths = [path for path, _ in requests if "/filter/" in path]
+                base = "/rest/api/3/filter/" if cloud else "/rest/api/2/filter/"
+                assert paths == [base + suffix for suffix in (
+                    ["favourite", "search", "search", "812"] if cloud else ["favourite", "favourite", "812"]
+                )], paths
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        server.picker_filters = None
+        os.close(master)
+        os.close(slave)
 
 
 def cached_labels(binary, deployment, root):
@@ -1863,4 +1925,6 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
             cached_labels(binaries / binary, deployment, root)
         with tempfile.TemporaryDirectory() as root:
             saved_filters(binaries / binary, deployment, root)
+        with tempfile.TemporaryDirectory() as root:
+            filter_picker(binaries / binary, deployment, root)
     server.shutdown()

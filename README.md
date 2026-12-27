@@ -151,10 +151,16 @@ Press **F7** in the JQL editor or between edits in the visual builder to work wi
 
 | Key | Action |
 | --- | --- |
+| `/` | Search visible filters by name on Cloud or search favorites on Data Center. |
+| `f` | Browse favorites and filter the list locally by name. |
 | `o` | Open by ID. Enter replaces the draft with the filter's JQL. A simple `filter = 42` query prefills the ID. |
 | `n` | Create a filter from the current JQL. Enter a name and review the query. |
 | `u` | Update the JQL of the filter opened or saved in this editor session. |
 | `c` | Save the current JQL under a new name. The copy becomes the current filter. |
+
+Type part of a name and use Up and Down to select a result. Press Down at the end of a Cloud search page to load more. A star marks a favorite. Check the ID and owner to distinguish filters with the same name. Enter replaces the draft with the selected JQL. Esc returns to the menu.
+
+The selected filter shows the edit permission reported by Jira. For **View only**, save a copy to keep your changes. **Edit access unknown** means Jira omitted this permission. A read-only profile blocks all writes regardless of the Jira permission.
 
 Use Up and Down to scroll through long queries before confirming. Press `y` to confirm a write or Esc to cancel. New filters and copies use Jira's default sharing settings. Copies include the new name and JQL only. Before an update, the CLI reads the filter again. If its name or JQL changed, reopen it or save a copy. The check and the write are separate requests. A read-only profile can open filters. Saving leaves the results unchanged until you run the search.
 

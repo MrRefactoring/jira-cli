@@ -202,17 +202,21 @@ pub(crate) async fn interactive(
             None,
         ),
         FilterRequest::Update(original, jql) => {
-            if read(original.id).await? != original {
+            let current = read(original.info.id).await?;
+            if current.info.writable == Some(false) || original.info.writable == Some(false) {
+                return Err("View only. Save a copy instead.");
+            }
+            if current.info.name != original.info.name || current.jql != original.jql {
                 return Err("Filter changed in Jira. Reopen it or save a copy.");
             }
             (
                 Action::Edit {
-                    id: original.id,
-                    name: (p.deployment != "dc").then_some(original.name),
+                    id: original.info.id,
+                    name: (p.deployment != "dc").then_some(original.info.name),
                     jql: Some(jql),
                     description: None,
                 },
-                Some(original.id),
+                Some(original.info.id),
             )
         }
     };
@@ -228,21 +232,104 @@ fn filter_value(
     expected: Option<i64>,
 ) -> std::result::Result<jira_rs_cli_tui::SavedFilter, &'static str> {
     let invalid = "Incomplete Jira filter response.";
+    let info = filter_info(value)
+        .filter(|f| expected.is_none_or(|id| id == f.id))
+        .ok_or(invalid)?;
+    let jql = value["jql"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or(invalid)?;
+    Ok(jira_rs_cli_tui::SavedFilter {
+        info,
+        jql: jql.to_owned(),
+    })
+}
+
+#[cfg(feature = "tui")]
+fn filter_info(value: &Value) -> Option<jira_rs_cli_tui::FilterInfo> {
     let id = value["id"]
         .as_i64()
         .or_else(|| value["id"].as_str()?.parse().ok())
-        .filter(|&id| id > 0 && expected.is_none_or(|target| target == id))
-        .ok_or(invalid)?;
-    let field = |key: &str| {
-        value[key]
-            .as_str()
-            .filter(|v| !v.trim().is_empty())
-            .map(str::to_owned)
-            .ok_or(invalid)
-    };
-    Ok(jira_rs_cli_tui::SavedFilter {
+        .filter(|&id| id > 0)?;
+    let name = value["name"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty())?
+        .to_owned();
+    let owner = ["displayName", "name"]
+        .into_iter()
+        .find_map(|k| value["owner"][k].as_str().filter(|v| !v.trim().is_empty()))
+        .map(str::to_owned);
+    Some(jira_rs_cli_tui::FilterInfo {
         id,
-        name: field("name")?,
-        jql: field("jql")?,
+        name,
+        owner,
+        favorite: value["favourite"].as_bool(),
+        writable: value["isWritable"]
+            .as_bool()
+            .or_else(|| value["editable"].as_bool()),
     })
+}
+
+#[cfg(feature = "tui")]
+pub(crate) async fn search(
+    client: jira::Client,
+    dc: bool,
+    favorites: bool,
+    query: String,
+    offset: i64,
+) -> Result<jira_rs_cli_tui::Response> {
+    use jira_rs_cli_tui::Response;
+    if dc || favorites {
+        let data = if dc {
+            jira::server::ServerClient::new(client)
+                .filters()
+                .get_favourite_filters()
+                .send_raw()
+                .await?
+        } else {
+            jira::cloud::CloudClient::new(client)
+                .filters()
+                .get_favourite_filters()
+                .send_raw()
+                .await?
+        };
+        let mut items: Vec<_> = data
+            .as_array()
+            .ok_or("Missing favorites")?
+            .iter()
+            .filter_map(filter_info)
+            .collect();
+        for f in &mut items {
+            f.favorite = Some(true);
+        }
+        return Ok(Response::Filters(items, None));
+    }
+    let sdk = jira::cloud::CloudClient::new(client);
+    let mut req = sdk
+        .filters()
+        .get_filters_paginated()
+        .start_at(offset)
+        .max_results(50)
+        .expand(["owner", "favourite", "isWritable"]);
+    if !query.is_empty() {
+        req = req.filter_name(query).is_substring_match(true);
+    }
+    let page = req.send_raw().await?;
+    let rows = page["values"].as_array().ok_or("Missing filters")?;
+    let end = page["startAt"]
+        .as_i64()
+        .unwrap_or(offset)
+        .checked_add(rows.len().try_into()?)
+        .ok_or("Invalid filter offset")?;
+    let next = (!rows.is_empty()
+        && end > offset
+        && page["isLast"] != true
+        && page["total"]
+            .as_i64()
+            .map_or(page["isLast"] == false, |total| end < total))
+    .then_some(end);
+    Ok(Response::Filters(
+        rows.iter().filter_map(filter_info).collect(),
+        next,
+    ))
 }

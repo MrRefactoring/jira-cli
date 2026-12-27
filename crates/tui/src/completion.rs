@@ -19,9 +19,17 @@ pub struct Values {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
+    Filters {
+        favorites: bool,
+        query: String,
+        offset: i64,
+    },
     Label(Entity),
     Choices(super::Source, String),
-    Assignees { key: String, query: String },
+    Assignees {
+        key: String,
+        query: String,
+    },
     FieldContext(String, String),
     Fields,
     Catalog,
@@ -108,6 +116,7 @@ pub enum Entity {
 }
 
 pub enum Response {
+    Filters(Vec<super::FilterInfo>, Option<i64>),
     Label(String),
     FieldContext(HashSet<String>),
     Fields(Vec<jira_rs_cli_core::fields::Field>),
@@ -332,7 +341,7 @@ impl Hints {
 
     pub fn receive(&mut self, request: Lookup, response: Option<Response>) {
         match request {
-            Lookup::Assignees { .. } | Lookup::Choices(..) => return,
+            Lookup::Filters { .. } | Lookup::Assignees { .. } | Lookup::Choices(..) => return,
             Lookup::Label(entity) => {
                 let name = match response {
                     Some(Response::Label(name)) => Some(name),

@@ -24,6 +24,11 @@ pub(super) async fn lookup(
     let client = profile.client(&profile.deployment)?;
     Ok(match request {
         Lookup::Label(_) => unreachable!(),
+        Lookup::Filters {
+            favorites,
+            query,
+            offset,
+        } => crate::filters::search(client, dc, favorites, query, offset).await?,
         Lookup::Choices(source, query) => Response::Values(choices(profile, source, query).await?),
         Lookup::Assignees { key, query } => {
             if profile.read_only || !super::valid_identifier(&key) {

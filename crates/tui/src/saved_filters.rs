@@ -6,10 +6,42 @@ use ratatui::{
     widgets::{Block, Paragraph, Wrap},
 };
 
-#[derive(Clone, PartialEq)]
-pub struct SavedFilter {
+mod search;
+use search::Search;
+
+#[derive(Clone)]
+pub struct FilterInfo {
     pub id: i64,
     pub name: String,
+    pub owner: Option<String>,
+    pub favorite: Option<bool>,
+    pub writable: Option<bool>,
+}
+
+impl FilterInfo {
+    fn details(&self) -> String {
+        let access = match self.writable {
+            Some(true) => "Can edit",
+            Some(false) => "View only",
+            None => "Edit access unknown",
+        };
+        let owner = super::clean(self.owner.as_deref().unwrap_or("Unknown"));
+        format!("{access}   Owner: {owner}")
+    }
+
+    fn label(&self) -> String {
+        let star = if self.favorite == Some(true) {
+            "★ "
+        } else {
+            ""
+        };
+        format!("{star}#{}  {}", self.id, super::clean(&self.name))
+    }
+}
+
+#[derive(Clone)]
+pub struct SavedFilter {
+    pub info: FilterInfo,
     pub jql: String,
 }
 
@@ -21,6 +53,7 @@ pub enum FilterRequest {
 
 enum Step {
     Menu,
+    Search(Search),
     Id,
     Name,
     ConfirmNew,
@@ -48,9 +81,16 @@ impl Session {
         self.message = None;
     }
 
-    pub fn key(&mut self, key: KeyEvent, draft: &str, read_only: bool) -> Action {
+    pub fn key(&mut self, key: KeyEvent, draft: &str, read_only: bool, dc: bool) -> Action {
         use KeyCode::*;
         self.message = None;
+        if let Some(Step::Search(search)) = &mut self.step {
+            if key.code == Esc {
+                self.show();
+                return Action::Stay;
+            }
+            return search.key(key);
+        }
         if key.code == Esc {
             self.step = None;
             return Action::Stay;
@@ -59,6 +99,9 @@ impl Session {
             return Action::Stay;
         };
         match (step, key.code) {
+            (Step::Menu, Char('/' | 'f')) => {
+                self.step = Some(Step::Search(Search::new(dc || key.code == Char('f'))));
+            }
             (Step::Menu, Char('o')) => {
                 self.step = Some(Step::Id);
                 self.text = draft
@@ -68,7 +111,7 @@ impl Session {
                     .split_once('=')
                     .filter(|(k, _)| k.trim().eq_ignore_ascii_case("filter"))
                     .and_then(|(_, v)| v.trim().parse::<i64>().ok())
-                    .or_else(|| self.current.as_ref().map(|f| f.id))
+                    .or_else(|| self.current.as_ref().map(|f| f.info.id))
                     .map(|id| id.to_string())
                     .unwrap_or_default();
                 self.cursor = self.text.len();
@@ -100,7 +143,9 @@ impl Session {
             }
             (Step::Name, Enter) => self.message = Some("Enter a filter name."),
             (Step::Menu, Char('u')) if self.current.is_some() => {
-                if self.current.as_ref().is_some_and(|f| f.jql == draft) {
+                if self.view_only() {
+                    self.message = Some("View only. Save a copy instead.");
+                } else if self.current.as_ref().is_some_and(|f| f.jql == draft) {
                     self.message = Some("No JQL changes.");
                 } else {
                     self.step = Some(Step::ConfirmUpdate);
@@ -122,18 +167,41 @@ impl Session {
         Action::Stay
     }
 
+    fn view_only(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|f| f.info.writable == Some(false))
+    }
+
+    pub fn request(&self) -> Option<(super::Lookup, std::time::Duration)> {
+        if let Some(Step::Search(search)) = &self.step {
+            return search.request();
+        }
+        None
+    }
+
+    pub fn receive(&mut self, response: Option<super::Response>) {
+        if let Some(Step::Search(search)) = &mut self.step {
+            search.receive(response);
+        }
+    }
+
     fn new_name(&mut self) {
         self.step = Some(Step::Name);
         self.text.clear();
         self.cursor = 0;
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, draft: &str, read_only: bool) {
+    pub fn draw(&mut self, frame: &mut Frame, draft: &str, read_only: bool, dc: bool) {
         let Some(step) = &self.step else { return };
         let area = frame.area();
         let block = Block::bordered().title(" Saved filters ");
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        if let Step::Search(search) = step {
+            search.draw(frame, inner, read_only);
+            return;
+        }
         let [title, prompt, input, query, message, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(2),
@@ -145,12 +213,14 @@ impl Session {
         .areas(inner);
         if let Some(f) = &self.current {
             frame.render_widget(
-                Paragraph::new(format!("#{}  {}", f.id, super::clean(&f.name))).cyan(),
+                Paragraph::new(format!("{}   {}", f.info.label(), f.info.details())).cyan(),
                 title,
             );
         }
         let hint = match step {
+            Step::Search(_) => return,
             Step::Menu if read_only => "o Open by ID   Read-only profile",
+            Step::Menu if self.view_only() => "o Open by ID   c Save a copy",
             Step::Menu if self.current.is_some() => "o Open by ID   u Update JQL   c Save a copy",
             Step::Menu => "o Open by ID   n Create filter",
             Step::Id => "Filter ID   Enter replaces the editor contents with the saved JQL",
@@ -160,6 +230,14 @@ impl Session {
         };
         frame.render_widget(Paragraph::new(hint).wrap(Wrap { trim: false }), prompt);
         match step {
+            Step::Menu => {
+                let shortcuts = if dc {
+                    "/ Search favorites   f Favorites"
+                } else {
+                    "/ Search by name   f Favorites"
+                };
+                frame.render_widget(Paragraph::new(shortcuts).yellow(), input);
+            }
             Step::Id | Step::Name => markdown::input(frame, input, &self.text, self.cursor),
             Step::ConfirmNew => frame.render_widget(
                 Paragraph::new(self.text.trim())
@@ -195,10 +273,20 @@ impl Browser {
         loading: bool,
         result: std::result::Result<SavedFilter, &'static str>,
     ) {
+        let selected = match &self.saved.step {
+            Some(Step::Search(search)) => search.selected().cloned(),
+            Some(Step::ConfirmUpdate) => self.saved.current.as_ref().map(|f| f.info.clone()),
+            _ => None,
+        };
         self.saved.show();
         match result {
             Err(message) => self.saved.message = Some(message),
-            Ok(filter) => {
+            Ok(mut filter) => {
+                if let Some(info) = selected.filter(|i| i.id == filter.info.id) {
+                    filter.info.owner = filter.info.owner.or(info.owner);
+                    filter.info.writable = filter.info.writable.or(info.writable);
+                    filter.info.favorite = filter.info.favorite.or(info.favorite);
+                }
                 if loading {
                     self.draft.clone_from(&filter.jql);
                     self.cursor = self.draft.len();

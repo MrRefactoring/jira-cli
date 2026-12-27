@@ -8,7 +8,7 @@ mod drafts;
 mod field_kind;
 mod filters;
 mod saved_filters;
-pub use saved_filters::{FilterRequest, SavedFilter};
+pub use saved_filters::{FilterInfo, FilterRequest, SavedFilter};
 mod markdown;
 mod picker;
 pub use picker::{Source, choice_id, choice_value, multiple, selectable};
@@ -253,7 +253,7 @@ impl Browser {
 
     fn draw(&mut self, frame: &mut Frame) {
         if self.saved.open() {
-            self.saved.draw(frame, &self.draft, self.read_only);
+            self.saved.draw(frame, &self.draft, self.read_only, self.dc);
             return;
         }
         let area = frame.area();
@@ -633,7 +633,7 @@ impl Browser {
         self.feedback = None;
         self.created = None;
         if self.saved.open() {
-            return self.saved.key(key, &self.draft, self.read_only);
+            return self.saved.key(key, &self.draft, self.read_only, self.dc);
         }
         if self.conflicts.is_some() {
             if !ctrl {
@@ -950,7 +950,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             continue 'screen;
         }
         let request = if browser.saved.open() {
-            None
+            browser.saved.request()
         } else if let Some(p) = &browser.picker {
             p.request()
         } else {
@@ -980,7 +980,9 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             }
             let (key, future) = pending.as_mut().unwrap();
             if let Some(result) = until_input(future).await? {
-                if let Some(p) = &mut browser.picker {
+                if browser.saved.open() {
+                    browser.saved.receive(result.ok());
+                } else if let Some(p) = &mut browser.picker {
                     p.receive(result.ok())
                 } else if let Some(menu) = &mut browser.issue_menu {
                     menu.receive(key, result.ok());
