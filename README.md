@@ -145,7 +145,7 @@ Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to e
 
 ### Build visual filters
 
-Press Ctrl+F and then F2 to switch between JQL and visual filters. The rows show nested groups, conditions and sort keys. The header shows the resulting JQL. Switching modes alone preserves the original text. Queries with syntax errors, history operators such as `WAS` or `CHANGED`, or unsupported nesting stay in the JQL editor.
+Press Ctrl+F and then F2 to switch between JQL and visual filters. The rows show nested groups, conditions and sort keys. The header shows the resulting JQL. Switching modes alone preserves the original text. Queries with syntax errors, repeated history predicates, or unsupported nesting stay in the JQL editor.
 
 | Key | Action |
 | --- | --- |
@@ -163,6 +163,18 @@ In a condition, use Tab or Shift+Tab to switch inputs, Ctrl+U to clear an input 
 Press F3 in the value input for `=`, `!=`, `IN` or `NOT IN`. Type to search Jira, move with ↑/↓ and press Tab to toggle a value. Selections persist across searches. Press Enter to apply at least one selection or Esc to keep the draft. Press Enter again to apply it to the filter.
 
 Selecting two statuses changes `status = Open` to `status IN (Open, Closed)`. Removing one changes it back to `=`. Negative conditions switch between `!=` and `NOT IN` the same way. Edit functions such as `membersOf("developers")` and special values such as `EMPTY` directly in JQL.
+
+#### Search issue history
+
+In the Operator input, press Ctrl+U and enter `WAS`, `WAS NOT`, `WAS IN`, `WAS NOT IN` or `CHANGED`. Tab moves through the available inputs. Leave unused inputs blank. Ctrl+U clears a parameter. F3 in Value switches between the single and list forms of `WAS` and `WAS NOT` as you select values.
+
+- For `status WAS "In Progress" AFTER startOfWeek()`, enter `In Progress` in Value and `startOfWeek()` in AFTER.
+- For `status CHANGED FROM Open TO Done BY currentUser()`, enter Open in FROM, Done in TO and `currentUser()` in BY. CHANGED has no main value.
+- Use ON for a date, BEFORE or AFTER for a boundary, or fill both DURING inputs for a date range. For example, enter `startOfMonth()` and `endOfMonth()` separately.
+
+If you switch operators, clear any incompatible inputs before applying. Press Enter to apply the condition and F5 to validate it with Jira. See the [Cloud](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) and [Data Center](https://confluence.atlassian.com/jirasoftwareserver/advanced-searching-operators-reference-939938745.html) operator references for supported fields.
+
+#### Combine conditions
 
 For example, start with `project = OPS`. Press `a` and add `status = Open`. With the status row selected, press `o` and add `priority = High`. The resulting query is `(project = OPS AND (status = Open OR priority = High))`.
 

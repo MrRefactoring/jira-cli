@@ -254,7 +254,22 @@ impl Hints {
         let mut keywords: &[&str] = match ctx.expected {
             Expected::Field => &["NOT"],
             Expected::Operator => &[
-                "=", "!=", "IN", "NOT IN", "IS", "IS NOT", "~", "!~", ">", ">=", "<", "<=", "WAS",
+                "=",
+                "!=",
+                "IN",
+                "NOT IN",
+                "IS",
+                "IS NOT",
+                "~",
+                "!~",
+                ">",
+                ">=",
+                "<",
+                "<=",
+                "WAS",
+                "WAS NOT",
+                "WAS IN",
+                "WAS NOT IN",
                 "CHANGED",
             ],
             Expected::Predicate => &[

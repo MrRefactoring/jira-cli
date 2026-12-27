@@ -497,10 +497,28 @@ def exercise(binary, command, deployment, path):
                 assert requests[-1] == ("validate", 'status != "In Review"'), requests
                 keys(b"\x1b")
                 keys(b"\x06\x15status CHANGED", True)
+                special(f2)
+                output = keys(b"\r")
+                assert b"FROM" in output and b"TO" in output, output
+                keys(b"\t\tIn Review\tDone\tcurrentUser()\t\t\t\tstartOfWeek()")
+                output = keys(b"\r")
+                assert b"both dates" in output, output
+                keys(b"\tendOfWeek()\r")
+                changed = 'status CHANGED FROM "In Review" TO Done BY currentUser() DURING (startOfWeek(), endOfWeek())'
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", changed), requests
+                special(f2, True)
+                keys(b"\x15", True)
+                special(f2)
+                keys(b"astatus\t\x15WAS NOT\tIn Review\t\tstartOfMonth()\r")
+                keys(b"\r\t\t")
+                select_values([b"\t"], 'status WAS NOT IN ("In Review", "In Progress") AFTER startOfMonth()')
+                special(f2, True)
+                keys(b"\x15status CHANGED BY Alice BY Bob", True)
                 output = special(f2, True)
                 assert b"Cannot" in output, output
                 special(b"\x1b[15~", True)
-                assert requests[-1] == ("validate", "status CHANGED"), requests
+                assert requests[-1] == ("validate", "status CHANGED BY Alice BY Bob"), requests
                 keys(b"\x1b")
                 os.write(master, b"q")
                 until(master, b"\x1b[?1049l")

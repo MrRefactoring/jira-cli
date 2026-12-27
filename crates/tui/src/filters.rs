@@ -12,6 +12,86 @@ use ratatui::{
 };
 use std::ops::Range;
 
+const LABELS: [&str; 11] = [
+    "Field",
+    "Operator",
+    "Value",
+    "FROM",
+    "TO",
+    "BY",
+    "AFTER",
+    "BEFORE",
+    "ON",
+    "DURING from",
+    "DURING to",
+];
+
+fn operator(op: &str) -> String {
+    op.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase()
+}
+
+fn comparison(source: &str, node: &Node) -> Option<Vec<String>> {
+    let mut parts = vec![String::new(); LABELS.len()];
+    for (i, child) in node.children.iter().enumerate() {
+        if child.kind != Kind::Predicate {
+            *parts.get_mut(i)? = source[child.span.clone()].into();
+            continue;
+        }
+        let [value] = child.children.as_slice() else {
+            return None;
+        };
+        let name = source[child.span.start..value.span.start].trim();
+        if name.eq_ignore_ascii_case("DURING") {
+            let [from, to] = value.children.as_slice() else {
+                return None;
+            };
+            if !parts[9].is_empty() {
+                return None;
+            }
+            parts[9] = source[from.span.clone()].into();
+            parts[10] = source[to.span.clone()].into();
+        } else {
+            let slot = (3..9).find(|&j| LABELS[j].eq_ignore_ascii_case(name))?;
+            if !parts[slot].is_empty() {
+                return None;
+            }
+            parts[slot] = source[value.span.clone()].into();
+        }
+    }
+    Some(parts)
+}
+
+fn expression(parts: &[String], end: usize) -> String {
+    let mut text = String::new();
+    for (i, part) in parts.iter().enumerate().take(end + 1) {
+        if part.is_empty() && i != end {
+            continue;
+        }
+        if i != 0 && i != 10 {
+            text.push(' ')
+        }
+        match i {
+            3..=8 => {
+                text.push_str(LABELS[i]);
+                text.push(' ')
+            }
+            9 => text.push_str("DURING ("),
+            10 => text.push_str(", "),
+            _ => {}
+        }
+        if i != end {
+            text.push_str(part)
+        }
+    }
+    if end == parts.len() && parts.get(10).is_some_and(|s| !s.is_empty()) {
+        text.push(')')
+    }
+    text
+}
+
 struct Row {
     span: Range<usize>,
     core: Range<usize>,
@@ -41,6 +121,7 @@ impl Row {
         let body = match self.kind {
             Kind::And => "AND".into(),
             Kind::Or => "OR".into(),
+            Kind::Comparison => expression(&self.parts, self.parts.len()),
             _ => self.parts.join("   "),
         };
         format!("{prefix}{tag}{}", clean(&body))
@@ -67,19 +148,7 @@ fn collect(
         node = node.children.first()?;
     }
     let parts = match node.kind {
-        Kind::Comparison
-            if node.children.len() == 3 && !matches!(node.children[2].kind, Kind::Predicate) =>
-        {
-            let parts = node
-                .children
-                .iter()
-                .map(|n| source[n.span.clone()].to_owned())
-                .collect::<Vec<_>>();
-            if parts[1].to_ascii_uppercase().starts_with("WAS") {
-                return None;
-            }
-            parts
-        }
+        Kind::Comparison => comparison(source, node)?,
         Kind::And | Kind::Or => vec![],
         Kind::SortKey => node
             .children
@@ -135,6 +204,9 @@ impl Edit {
         if parts.len() == 1 {
             parts.push(String::new())
         }
+        if parts.len() == 3 {
+            parts.resize(LABELS.len(), String::new())
+        }
         let cursor = parts[0].len();
         Self {
             change,
@@ -144,25 +216,42 @@ impl Edit {
         }
     }
 
-    fn negative(&self) -> Option<bool> {
+    fn inputs(&self) -> Vec<usize> {
+        if self.parts.len() == 2 {
+            return vec![0, 1];
+        }
+        let op = operator(&self.parts[1]);
+        let changed = op == "CHANGED";
+        let history = changed || matches!(op.as_str(), "WAS" | "WAS IN" | "WAS NOT" | "WAS NOT IN");
+        (0..LABELS.len())
+            .filter(|&i| {
+                i == self.focus
+                    || !self.parts[i].is_empty()
+                    || match i {
+                        0 | 1 => true,
+                        2 => !changed,
+                        3 | 4 => changed,
+                        _ => history,
+                    }
+            })
+            .collect()
+    }
+
+    fn selection_operators(&self) -> Option<(&'static str, &'static str)> {
         if self.focus != 2 {
             return None;
         }
-        match self.parts[1]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_uppercase()
-            .as_str()
-        {
-            "=" | "IN" => Some(false),
-            "!=" | "NOT IN" => Some(true),
+        match operator(&self.parts[1]).as_str() {
+            "=" | "IN" => Some(("=", "IN")),
+            "!=" | "NOT IN" => Some(("!=", "NOT IN")),
+            "WAS" | "WAS IN" => Some(("WAS", "WAS IN")),
+            "WAS NOT" | "WAS NOT IN" => Some(("WAS NOT", "WAS NOT IN")),
             _ => None,
         }
     }
 
     fn picker(&self) -> Option<Picker> {
-        self.negative()?;
+        self.selection_operators()?;
         let name = self.parts[0].trim();
         let value = self.parts[2].trim();
         let input = format!(
@@ -213,10 +302,7 @@ impl Edit {
         } else {
             String::new()
         };
-        for part in &self.parts[..self.focus] {
-            prefix.push_str(part);
-            prefix.push(' ')
-        }
+        prefix.push_str(&expression(&self.parts, self.focus));
         let offset = prefix.len();
         prefix.push_str(&self.parts[self.focus]);
         (prefix, offset)
@@ -228,23 +314,42 @@ impl Edit {
             .map(|s| s.trim().to_owned())
             .collect::<Vec<_>>();
         let sort = parts.len() == 2;
-        if parts[0].is_empty() || (!sort && parts.iter().any(String::is_empty)) {
+        if parts[0].is_empty() {
             return None;
         }
         if sort && parts[1].is_empty() {
             parts.pop();
         }
-        if !sort
-            && matches!(
-                parts[1].as_str(),
-                "=" | "!=" | "~" | "!~" | ">" | "<" | ">=" | "<="
-            )
-            && !parts[2].starts_with(['\'', '"'])
-            && !parts[2].contains(['(', ')'])
-        {
-            parts[2] = literal(&parts[2]);
+        if !sort {
+            let op = operator(&parts[1]);
+            if op.is_empty()
+                || (op == "CHANGED") != parts[2].is_empty()
+                || parts[9].is_empty() != parts[10].is_empty()
+            {
+                return None;
+            }
+            for (i, value) in parts.iter_mut().enumerate().skip(2) {
+                if value.is_empty() || value.starts_with(['\'', '"']) || value.contains(['(', ')'])
+                {
+                    continue;
+                }
+                if i == 2
+                    && !matches!(
+                        op.as_str(),
+                        "=" | "!=" | "~" | "!~" | ">" | "<" | ">=" | "<=" | "WAS" | "WAS NOT"
+                    )
+                {
+                    continue;
+                }
+                if (i >= 3 || op.starts_with("WAS"))
+                    && (value.eq_ignore_ascii_case("EMPTY") || value.eq_ignore_ascii_case("NULL"))
+                {
+                    continue;
+                }
+                *value = literal(value);
+            }
         }
-        let text = parts.join(" ");
+        let text = expression(&parts, parts.len());
         let input = if sort {
             format!("ORDER BY {text}")
         } else {
@@ -297,8 +402,10 @@ impl Edit {
         hints.close();
         match key.code {
             Tab | BackTab => {
-                let n = self.parts.len();
-                self.focus = (self.focus + if key.code == Tab { 1 } else { n - 1 }) % n;
+                let inputs = self.inputs();
+                let n = inputs.len();
+                let pos = inputs.iter().position(|&i| i == self.focus).unwrap();
+                self.focus = inputs[(pos + if key.code == Tab { 1 } else { n - 1 }) % n];
                 self.cursor = self.parts[self.focus].len();
             }
             Enter | Esc => return false,
@@ -313,17 +420,11 @@ impl Builder {
         let Some(edit) = self.edit.as_mut() else {
             return;
         };
-        let Some(negative) = edit.negative() else {
+        let Some((single, list)) = edit.selection_operators() else {
             return;
         };
         let many = count > 1;
-        edit.parts[1] = match (negative, many) {
-            (false, false) => "=",
-            (true, false) => "!=",
-            (false, true) => "IN",
-            (true, true) => "NOT IN",
-        }
-        .into();
+        edit.parts[1] = if many { list } else { single }.into();
         edit.parts[2] = if many { format!("({value})") } else { value };
         edit.cursor = edit.parts[2].len();
         self.error = None;
@@ -375,7 +476,23 @@ impl Builder {
             return;
         }
         let Some(text) = edit.text() else {
-            self.error = Some("Check field, operator and value. Use (A, B) for IN.");
+            self.error = Some(
+                if edit.parts.len() > 2 && edit.parts[9].is_empty() != edit.parts[10].is_empty() {
+                    "DURING requires both dates."
+                } else if edit.parts.len() > 2
+                    && operator(&edit.parts[1]) == "CHANGED"
+                    && !edit.parts[2].is_empty()
+                {
+                    "Clear Value for CHANGED. Use FROM or TO instead."
+                } else if edit.parts.len() > 2
+                    && operator(&edit.parts[1]) != "CHANGED"
+                    && (!edit.parts[3].is_empty() || !edit.parts[4].is_empty())
+                {
+                    "FROM and TO require CHANGED. Clear them or change the operator."
+                } else {
+                    "Check the field, operator and values. Use (A, B) for IN."
+                },
+            );
             return;
         };
         let row = self.rows.get(self.index);
@@ -528,9 +645,18 @@ impl Builder {
             let labels = if edit.parts.len() == 2 {
                 &["Sort field", "Direction"][..]
             } else {
-                &["Field", "Operator", "Value"][..]
+                &LABELS[..]
             };
-            for (i, label) in labels.iter().enumerate() {
+            let inputs = edit.inputs();
+            let visible = usize::from(if hints.open() {
+                form.height.saturating_sub(6).max(1)
+            } else {
+                form.height
+            });
+            let active = inputs.iter().position(|&i| i == edit.focus).unwrap();
+            let start = (active + 1).saturating_sub(visible);
+            for (line_index, &i) in inputs.iter().skip(start).take(visible).enumerate() {
+                let label = labels[i];
                 let mut value = edit.parts[i].clone();
                 if i == edit.focus {
                     value.insert(edit.cursor, '▏')
@@ -549,22 +675,24 @@ impl Builder {
                     } else {
                         line
                     },
-                    Rect::new(form.x, form.y + i as u16, form.width, 1).intersection(form),
+                    Rect::new(form.x, form.y + line_index as u16, form.width, 1).intersection(form),
                 );
             }
             hints.draw(
                 frame,
                 Rect::new(
                     form.x,
-                    form.y + 3,
+                    form.y + visible as u16,
                     form.width,
-                    form.height.saturating_sub(3),
+                    form.height.saturating_sub(visible as u16),
                 ),
                 0,
             );
             (
-                if edit.negative().is_some() {
+                if edit.selection_operators().is_some() {
                     "F3 Select values · Ctrl+Space Suggest · Ctrl+U Clear · Tab Next"
+                } else if inputs.len() > 3 {
+                    "Tab Next · Ctrl+Space Suggest · Ctrl+U Clear · Leave unused inputs blank"
                 } else {
                     "Ctrl+Space Suggestions · Ctrl+U Clear · Tab Next input"
                 },
@@ -607,7 +735,7 @@ impl Browser {
         builder.error = None;
         let mut action = Action::Stay;
         if let Some(edit) = &mut builder.edit {
-            if key.code == F(3) && edit.negative().is_some() {
+            if key.code == F(3) && edit.selection_operators().is_some() {
                 self.hints.close();
                 self.picker = edit.picker();
                 if self.picker.is_none() {
@@ -684,7 +812,7 @@ mod tests {
         assert_eq!(b.builder.as_ref().unwrap().rows.len(), 5);
         b.key(KeyCode::F(2).into());
         assert_eq!(b.draft, raw);
-        assert!(Builder::parse("status WAS Open BEFORE now()").is_none());
+        assert!(Builder::parse("status WAS Open BEFORE now()").is_some());
         assert!(Builder::parse("status =").is_none());
     }
 
@@ -733,6 +861,76 @@ mod tests {
             edit.parts[2] = value.into();
             assert!(edit.picker().is_none(), "{value}");
         }
+    }
+
+    #[test]
+    fn history_operators_keep_predicates_when_selecting_values() {
+        for (single, list) in [("WAS", "WAS IN"), ("WAS NOT", "WAS NOT IN")] {
+            let suffix = "BY currentUser() AFTER startOfWeek() BEFORE endOfWeek()";
+            let mut query = format!("NOT (status {single} Open {suffix}) ORDER BY created");
+            let mut b = Builder::parse(&query).unwrap();
+            b.change(&mut query, KeyCode::Enter);
+            b.edit.as_mut().unwrap().focus = 2;
+            b.pick("Open, Closed".into(), 2);
+            b.apply(&mut query);
+            assert_eq!(
+                query,
+                format!("NOT (status {list} (Open, Closed) {suffix}) ORDER BY created")
+            );
+            b.change(&mut query, KeyCode::Enter);
+            b.edit.as_mut().unwrap().focus = 2;
+            b.pick("Closed".into(), 1);
+            b.apply(&mut query);
+            assert_eq!(
+                query,
+                format!("NOT (status {single} Closed {suffix}) ORDER BY created")
+            );
+        }
+    }
+
+    #[test]
+    fn history_dates_and_predicates_are_separate_inputs() {
+        let raw = r#"status changed by currentUser() FROM "In Review" TO Done DURING (startOfMonth(), "2026/12/25")"#;
+        let mut query = raw.to_owned();
+        let mut b = Builder::parse(raw).unwrap();
+        b.change(&mut query, KeyCode::Enter);
+        b.apply(&mut query);
+        assert_eq!(query, raw);
+        b.change(&mut query, KeyCode::Enter);
+        let edit = b.edit.as_mut().unwrap();
+        edit.parts[10].clear();
+        assert!(edit.text().is_none());
+        edit.parts[10] = "2026/12/26".into();
+        edit.focus = 5;
+        assert_eq!(
+            edit.context().0,
+            r#"status changed FROM "In Review" TO Done BY currentUser()"#
+        );
+        b.apply(&mut query);
+        assert_eq!(
+            query,
+            r#"status changed FROM "In Review" TO Done BY currentUser() DURING (startOfMonth(), "2026/12/26")"#
+        );
+        assert!(Builder::parse("status CHANGED BY Alice BY Bob").is_none());
+    }
+
+    #[test]
+    fn switching_operators_does_not_discard_predicates() {
+        let mut q = r#"status CHANGED FROM Open ON "2026/01/01""#.to_owned();
+        let mut b = Builder::parse(&q).unwrap();
+        b.change(&mut q, KeyCode::Enter);
+        let edit = b.edit.as_mut().unwrap();
+        edit.parts[1] = "WAS".into();
+        edit.parts[2] = "In Progress".into();
+        assert!(edit.inputs().contains(&3));
+        assert!(edit.text().is_none());
+        edit.parts[3].clear();
+        assert_eq!(
+            edit.text().unwrap(),
+            r#"status WAS "In Progress" ON "2026/01/01""#
+        );
+        edit.parts[1] = "=".into();
+        assert!(edit.text().is_none());
     }
 
     #[test]
