@@ -1540,6 +1540,8 @@ dependencies = [
 [[package]]
 name = "jira"
 version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee3b5b603ba75087daaa1fda2e0e9baaa56d35ed015e1120c464ca69675c89c1"
 dependencies = [
  "bytes",
  "form_urlencoded",

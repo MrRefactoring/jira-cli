@@ -258,7 +258,7 @@ The browser refreshes every 30 seconds outside edit mode. Set `refresh_seconds` 
 
 ## Build and explore
 
-Use Rust 1.91 or later. This release candidate requires the `jira` 0.6.1 source in a sibling `../jira.rs` checkout with the `jql-parser` feature. Read the [manual page](docs/man/jira.1) with `man ./docs/man/jira.1`. These examples do not contact Jira.
+Use Rust 1.91 or later. Cargo downloads `jira` 0.6.1 from crates.io. The TUI enables the `jql-parser` feature. Read the [manual page](docs/man/jira.1) with `man ./docs/man/jira.1`. These examples do not contact Jira.
 
 ```sh
 cargo build --release --locked --bins
@@ -270,7 +270,7 @@ target/release/jira issue create --project DEMO --type Task --summary "First iss
 target/release/jira issue list --assignee @me --status "To Do,Done" --print-jql
 ```
 
-The generated catalog covers 1,533 operations across 11 surfaces in the `jira` 0.6.1 release candidate. Each command builds a typed SDK request. This count measures catalog coverage. Offline tests build every operation with sample arguments and check its HTTP method and path. They do not validate business rules or permissions on a Jira site. Only a subset of operations has been tested against live Jira.
+The generated catalog covers 1,533 operations across 11 surfaces in `jira` 0.6.1. Each command builds a typed SDK request. This count measures catalog coverage. Offline tests build every operation with sample arguments and check its HTTP method and path. They do not validate business rules or permissions on a Jira site. Only a subset of operations has been tested against live Jira.
 
 Use `jira init --profile demo --type dc --host https://jira.example.org --project DEMO --read-only` for a read-only Data Center profile. Use `jira doctor -p demo` to check the connection. For headless environments set `JIRA_HOST` and `JIRA_TYPE` (`cloud` or `dc`). Supply credentials only to the intended process and site. Never put tokens in arguments, TOML or a project repository.
 

@@ -1,6 +1,6 @@
 # Jira CLI
 
-This release candidate uses the local jira 0.6.1 crate. The commands jira and jrs run the same code.
+Cargo downloads jira 0.6.1 from crates.io. The commands jira and jrs run the same code.
 
 ## Set up a project or CI job
 

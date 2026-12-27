@@ -13,7 +13,7 @@ Milestones are acceptance gates. Version numbers follow tested functionality.
 
 The 0.1.0 candidate includes Git branch workflows, streaming attachments, Markdown images and resumable JQL move plans for Cloud. The optional TUI supports issue creation and editing, board and sprint views, draft recovery, visual JQL editing and saved Jira filters.
 
-Before release, switch the SDK dependency to the published version with `jql-parser`. Check the lockfile in a clean checkout. Complete the [distribution checks](distribution.md) on all eight targets and obtain maintainer approval before publishing.
+The workspace pins `jira` 0.6.1 from crates.io. The TUI enables `jql-parser`. Complete the [distribution checks](distribution.md) on all eight targets and obtain maintainer approval before publishing.
 
 ## Performance targets
 
