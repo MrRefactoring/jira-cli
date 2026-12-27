@@ -68,24 +68,28 @@ fn comparison(source: &str, node: &Node) -> Option<Vec<String>> {
     Some(parts)
 }
 
+fn prefix(index: usize) -> &'static str {
+    match index {
+        0 => "",
+        3 => " FROM ",
+        4 => " TO ",
+        5 => " BY ",
+        6 => " AFTER ",
+        7 => " BEFORE ",
+        8 => " ON ",
+        9 => " DURING (",
+        10 => ", ",
+        _ => " ",
+    }
+}
+
 fn expression(parts: &[String], end: usize) -> String {
     let mut text = String::new();
     for (i, part) in parts.iter().enumerate().take(end + 1) {
         if part.is_empty() && i != end {
             continue;
         }
-        if i != 0 && i != 10 {
-            text.push(' ')
-        }
-        match i {
-            3..=8 => {
-                text.push_str(LABELS[i]);
-                text.push(' ')
-            }
-            9 => text.push_str("DURING ("),
-            10 => text.push_str(", "),
-            _ => {}
-        }
+        text.push_str(prefix(i));
         if i != end {
             text.push_str(part)
         }
@@ -113,8 +117,8 @@ impl Row {
     fn sort(&self) -> bool {
         self.kind == Kind::SortKey
     }
-    fn label(&self) -> String {
-        let prefix = "  ".repeat(self.depth);
+    fn label(&self, hints: &Hints) -> Line<'static> {
+        let indent = "  ".repeat(self.depth);
         let tag = if self.negated {
             "NOT "
         } else if self.sort() {
@@ -122,14 +126,70 @@ impl Row {
         } else {
             ""
         };
-        let body = match self.kind {
-            Kind::And => "AND".into(),
-            Kind::Or => "OR".into(),
-            Kind::Comparison => expression(&self.parts, self.parts.len()),
-            _ => self.parts.join("   "),
-        };
-        format!("{prefix}{tag}{}", clean(&body))
+        let mut line = Line::from(format!("{indent}{tag}"));
+        if self.group() {
+            line.push_span(if self.kind == Kind::And { "AND" } else { "OR" });
+        } else {
+            for (i, _) in self
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, part)| !part.is_empty())
+            {
+                line.push_span(prefix(i));
+                append_part(&mut line, hints, &self.parts, i);
+            }
+            if self.parts.get(10).is_some_and(|s| !s.is_empty()) {
+                line.push_span(")")
+            }
+        }
+        line
     }
+}
+
+fn append_label(line: &mut Line<'static>, raw: &str, label: Option<&str>) {
+    if let Some(label) = label {
+        line.push_span(clean(label));
+        line.push_span(format!(" ({})", clean(raw)).dark_gray());
+    } else {
+        line.push_span(clean(raw));
+    }
+}
+
+fn append_part(line: &mut Line<'static>, hints: &Hints, parts: &[String], index: usize) {
+    let raw = &parts[index];
+    if index == 0 {
+        return append_label(line, raw, hints.field_label(raw));
+    }
+    if !(2..=5).contains(&index) {
+        return append_label(line, raw, None);
+    }
+    let predicate = (index >= 3).then_some(LABELS[index]);
+    let label = |v: &str| hints.value_label(&parts[0], predicate, v);
+    if index == 2 && raw.starts_with('(') {
+        let input = format!("v IN {raw}");
+        let parsed = parse(&input);
+        if parsed.diagnostics().is_empty()
+            && let [condition] = parsed.root().children.as_slice()
+            && let [_, _, list] = condition.children.as_slice()
+            && list.kind == Kind::List
+            && &input[list.span.clone()] == raw
+        {
+            let mut start = list.span.start;
+            for item in list.children.iter().filter(|n| n.kind == Kind::Literal) {
+                let value = &input[item.span.clone()];
+                if let Some(name) = label(value) {
+                    line.push_span(clean(&input[start..item.span.start]));
+                    append_label(line, value, Some(name));
+                    start = item.span.end;
+                }
+            }
+            line.push_span(clean(&input[start..list.span.end]));
+            return;
+        }
+    }
+    let name = if raw.ends_with(')') { None } else { label(raw) };
+    append_label(line, raw, name)
 }
 
 fn collect(
@@ -712,7 +772,7 @@ impl Builder {
         ])
         .areas(block.inner(body));
         frame.render_widget(block, body);
-        let labels = self.rows.iter().map(Row::label);
+        let labels = self.rows.iter().map(|row| row.label(hints));
         if self.rows.is_empty() {
             frame.render_widget(Paragraph::new("Press a to add a condition."), rows)
         } else {
@@ -740,18 +800,19 @@ impl Builder {
             let start = (active + 1).saturating_sub(visible);
             for (line_index, &i) in inputs.iter().skip(start).take(visible).enumerate() {
                 let label = labels[i];
-                let mut value = edit.parts[i].clone();
-                if i == edit.focus {
-                    value.insert(edit.cursor, '▏')
-                }
+                let mut display = Line::from(format!("{label:<11} "));
                 let scroll = if i == edit.focus {
-                    (12 + Line::from(clean(&value[..edit.cursor])).width())
-                        .saturating_sub(usize::from(form.width.saturating_sub(1)))
+                    let mut value = edit.parts[i].clone();
+                    let cursor = display.width() + Line::from(clean(&value[..edit.cursor])).width();
+                    value.insert(edit.cursor, '▏');
+                    display.push_span(clean(&value));
+                    cursor.saturating_sub(usize::from(form.width.saturating_sub(1)))
                 } else {
+                    append_part(&mut display, hints, &edit.parts, i);
                     0
                 };
-                let line = Paragraph::new(format!("{label:<11} {}", clean(&value)))
-                    .scroll((scroll.min(u16::MAX as usize) as u16, 0));
+                let line =
+                    Paragraph::new(display).scroll((0, scroll.min(u16::MAX as usize) as u16));
                 frame.render_widget(
                     if i == edit.focus {
                         line.cyan().bold()
@@ -928,6 +989,80 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shows_labels_with_muted_ids_without_editing_jql() {
+        use crate::{Lookup, Response, Suggestion};
+        let raw = r#"cf[31] IN ("acct:1", "acct:2", currentUser()) ORDER BY cf[31] DESC"#;
+        let mut b = Browser::new(raw.into(), vec![]);
+        b.hints.remember(
+            "cf[31]",
+            None,
+            &Suggestion::new(r#""acct:1""#.into(), String::from("Alice")),
+        );
+        let fields = serde_json::from_value(serde_json::json!([
+            {"id":"customfield_31","name":"Team lead","schema":{"type":"user"}},
+            {"id":"customfield_32","name":"Team lead","schema":{"type":"user"}}
+        ]))
+        .unwrap();
+        b.hints
+            .receive(Lookup::Fields, Some(Response::Fields(fields)));
+        b.hints.remember(
+            "cf[32]",
+            None,
+            &Suggestion::new(r#""acct:2""#.into(), String::from("Bob")),
+        );
+        b.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        b.key(KeyCode::F(2).into());
+        let builder = b.builder.as_ref().unwrap();
+        let line = builder.rows[0].label(&b.hints);
+        assert_eq!(
+            line.to_string(),
+            r#"Team lead (cf[31]) IN (Alice ("acct:1"), "acct:2", currentUser())"#
+        );
+        let muted = line
+            .spans
+            .iter()
+            .filter(|s| s.style.fg == Some(Color::DarkGray))
+            .map(|s| s.content.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(muted, [" (cf[31])", r#" ("acct:1")"#]);
+        assert_eq!(
+            builder.rows[1].label(&b.hints).to_string(),
+            "Sort  Team lead (cf[31]) DESC"
+        );
+        b.key(KeyCode::F(2).into());
+        assert_eq!(b.draft, raw);
+    }
+
+    #[test]
+    fn keeps_equal_ids_separate_across_fields_and_predicates() {
+        let mut hints = Hints::default();
+        for (field, predicate, name) in [
+            ("sprint", None, "Planning"),
+            ("fixVersion", None, "Release"),
+            ("status", Some("BY"), "Alice"),
+        ] {
+            hints.remember(
+                field,
+                predicate,
+                &crate::Suggestion::new("42".into(), name.to_owned()),
+            );
+        }
+        for (query, expected) in [
+            ("sprint = 42", "sprint = Planning (42)"),
+            ("fixVersion IN (42, 43)", "fixVersion IN (Release (42), 43)"),
+            (
+                "status CHANGED FROM 42 BY 42",
+                "status CHANGED FROM 42 BY Alice (42)",
+            ),
+            ("sprint IN openSprints()", "sprint IN openSprints()"),
+            ("cf[99] = 42", "cf[99] = 42"),
+        ] {
+            let b = Builder::parse(query).unwrap();
+            assert_eq!(b.rows[0].label(&hints).to_string(), expected);
+        }
+    }
 
     #[test]
     fn leaves_unmodified_jql_intact() {

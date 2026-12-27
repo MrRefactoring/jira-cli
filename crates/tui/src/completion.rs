@@ -112,6 +112,7 @@ pub(super) struct Hints {
     pub(super) fields_loaded: bool,
     pub(super) chooser: Option<super::filters::chooser::Chooser>,
     pub(super) contexts: std::collections::HashMap<(String, String), Option<HashSet<String>>>,
+    labels: std::collections::HashMap<(String, String, String), String>,
     catalog: Option<Catalog>,
     cache: VecDeque<(Values, Vec<Suggestion>)>,
     context: Option<Context>,
@@ -153,6 +154,55 @@ pub(super) fn literal(text: &str) -> String {
 }
 
 impl Hints {
+    fn value_key(
+        &self,
+        field: &str,
+        predicate: Option<&str>,
+        raw: &str,
+    ) -> Option<(String, String, String)> {
+        let field = unquote(field.trim()).to_lowercase();
+        let id = if let Some(number) = field.strip_prefix("cf[").and_then(|v| v.strip_suffix(']')) {
+            format!("customfield_{number}")
+        } else {
+            self.fields.id(&field).unwrap_or(&field).to_owned()
+        };
+        Some((
+            id,
+            predicate.unwrap_or_default().to_ascii_uppercase(),
+            super::picker::Picker::literal_key(raw)?,
+        ))
+    }
+
+    pub fn remember(&mut self, field: &str, predicate: Option<&str>, item: &Suggestion) {
+        if let Some(label) = &item.label
+            && let Some(key) = self.value_key(field, predicate, &item.value)
+        {
+            self.labels.insert(key, label.clone());
+        }
+    }
+
+    pub fn value_label(&self, field: &str, predicate: Option<&str>, raw: &str) -> Option<&str> {
+        let key = self.value_key(field, predicate, raw)?;
+        self.labels.get(&key).map(String::as_str)
+    }
+
+    pub fn field_label(&self, raw: &str) -> Option<&str> {
+        let key = unquote(raw.trim()).to_lowercase();
+        self.fields.display_name(&key).or_else(|| {
+            if !key.starts_with("cf[") {
+                return None;
+            }
+            self.catalog
+                .as_ref()?
+                .fields
+                .iter()
+                .find(|(s, _)| s.value.eq_ignore_ascii_case(&key))?
+                .0
+                .label
+                .as_deref()
+        })
+    }
+
     pub fn close(&mut self) {
         self.chooser = None;
         self.context = None;
@@ -366,9 +416,12 @@ impl Hints {
         self.selected = (self.selected + if down { 1 } else { n - 1 }) % n;
     }
     pub fn accept(&mut self, text: &mut String, cursor: &mut usize) {
-        if let Some(ctx) = &self.context
-            && let Some(s) = self.options.get(self.selected)
+        if let Some(ctx) = self.context.take()
+            && let Some(s) = self.options.get(self.selected).cloned()
         {
+            if let Some(values) = ctx.values {
+                self.remember(&values.field, values.predicate.as_deref(), &s);
+            }
             let s = s.value.as_str();
             let insert = if s.ends_with("()") && text[ctx.replace.end..].starts_with('(') {
                 &s[..s.len() - 2]

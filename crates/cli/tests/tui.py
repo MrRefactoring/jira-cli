@@ -134,6 +134,9 @@ class Jira(BaseHTTPRequestHandler):
         if url.path.endswith("/jql/autocompletedata/suggestions"):
             params = parse_qs(url.query)
             completions.append((url.path, params))
+            if params.get("fieldName") in (["sprint"], ["fixVersion"]):
+                name = "Planning" if params["fieldName"] == ["sprint"] else "Release"
+                return self.reply({"results": [{"value": "42", "displayName": name}]})
             if params.get("fieldName") == ["cf[10234]"]:
                 return self.reply({"results": [{"value": "acct:123", "displayName": "<b>Al</b>ice Smith"}]})
             if params.get("fieldValue") == ["Out"]:
@@ -584,11 +587,23 @@ def exercise(binary, command, deployment, path):
                 assert b"Users" in output, output
                 until(master, b"\x1b[?25l")
                 assert completions[-1][1]["fieldName"] == ["cf[10234]"], completions
-                keys(b"\t\r\r")
+                output = keys(b"\t\r\r")
+                assert b"Alice Smith" in output and b"acct:123" in output, output
                 special(b"\x1b[15~")
                 assert requests[-1] == ("validate", '"Team lead" = "acct:123"'), requests
                 assert len(catalogs) == 1, catalogs
                 special(f2, True)
+                keys(b"\x15", True)
+                special(f2)
+                for field, name in [(b"sprint", b"Planning"), (b"fixVersion", b"Release")]:
+                    keys(b"a" + field + b"\t\t")
+                    special(b"\x1bOR")
+                    until(master, b"\x1b[?25l")
+                    output = keys(b"\t\r\r")
+                    assert name in output and b"(42)" in output, output
+                special(f2, True)
+                special(b"\x1b[15~", True)
+                assert requests[-1] == ("validate", "(sprint = 42 AND fixVersion = 42)"), requests
                 keys(b"\x15project = DEV AND issuetype = Task", True)
                 special(f2)
                 requests.clear()

@@ -146,7 +146,7 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    fn literal_key(raw: &str) -> Option<String> {
+    pub(super) fn literal_key(raw: &str) -> Option<String> {
         let value = if raw.starts_with('"') {
             serde_json::from_str::<String>(raw).ok()?
         } else if raw.starts_with('\'') {
@@ -506,6 +506,12 @@ impl Browser {
     pub(super) fn pick_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
         if let Some(picker) = &mut self.picker {
+            if key.code == Tab
+                && let Some(field) = &picker.jql
+                && let Some(item) = picker.matches().nth(picker.index)
+            {
+                self.hints.remember(field, None, item);
+            }
             if key.code == Esc {
                 self.picker = None
             } else if let Some(value) = picker.key(key) {

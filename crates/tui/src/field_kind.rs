@@ -64,8 +64,14 @@ impl FieldKind {
 
 #[derive(Default)]
 pub(super) struct Fields {
-    ids: HashMap<String, (FieldKind, String)>,
+    ids: HashMap<String, FieldInfo>,
     names: HashMap<String, Vec<String>>,
+}
+
+struct FieldInfo {
+    kind: FieldKind,
+    ty: String,
+    name: String,
 }
 
 impl Fields {
@@ -82,7 +88,14 @@ impl Fields {
             } else {
                 schema["type"].as_str().unwrap_or("unknown").to_owned()
             };
-            catalog.ids.insert(id.clone(), (kind, ty));
+            catalog.ids.insert(
+                id.clone(),
+                FieldInfo {
+                    kind,
+                    ty,
+                    name: super::clean(&field.name),
+                },
+            );
             catalog
                 .names
                 .entry(field.name.to_lowercase())
@@ -107,6 +120,15 @@ impl Fields {
             })
     }
 
+    pub fn display_name(&self, key: &str) -> Option<&str> {
+        let id = self.id(key)?;
+        let name = self.ids.get(id)?.name.trim();
+        (id.starts_with("customfield_")
+            && (key == id || key.starts_with("cf["))
+            && !name.is_empty())
+        .then_some(name)
+    }
+
     pub fn duplicates(&self, name: &str) -> Vec<(String, String)> {
         let Some(ids) = self.names.get(name) else {
             return vec![];
@@ -121,7 +143,7 @@ impl Fields {
                 if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) {
                     return None;
                 }
-                Some((id.clone(), self.ids[id].1.clone()))
+                Some((id.clone(), self.ids[id].ty.clone()))
             })
             .collect::<Vec<_>>();
         choices.sort_unstable();
@@ -134,7 +156,7 @@ impl Fields {
             return FieldKind::Sprint;
         }
         if let Some(id) = self.id(name) {
-            return self.ids[id].0;
+            return self.ids[id].kind;
         }
         match name {
             "created" | "createddate" | "updated" | "updateddate" | "due" | "duedate"

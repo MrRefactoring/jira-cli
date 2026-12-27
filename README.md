@@ -180,6 +180,10 @@ If you switch operators, clear any incompatible inputs before applying. Press En
 
 The visual builder loads the field catalog from Jira and keeps it in memory for the session. Use a unique field name or a JQL identifier such as `cf[10234]`. When Jira cannot supply a schema or the field type is unknown, enter the value manually.
 
+The builder shows known names first and dims the IDs in parentheses. For example, a row can show **Team lead** (`cf[10234]`) = **Alice Smith** (`"acct:123"`). The JQL stays `cf[10234] = "acct:123"`. The focused input shows the exact text you can edit.
+
+Names for selected users, versions and sprints come from suggestions in the current session. If the name is unknown, the builder shows the ID. Displaying the row makes no extra Jira requests.
+
 When custom fields share a name, type the name in Field and press Tab or Ctrl+Space. The chooser lists the field IDs and types. Use ↑/↓ and Enter to insert the selected ID. Esc keeps the original input. You can also type `cf[10234]` directly.
 
 For example, with `project = DEV AND issuetype = Task`, the chooser marks fields on the DEV Task creation screen with `*`. It uses a single project key or ID and issue type name or ID from equality conditions in the applicable branch. It requests Jira creation metadata only when the chooser has that context and caches the result for this session. A field can be searchable even if it is absent from the creation screen. All matches remain selectable, including when you lack permission to read that screen.
