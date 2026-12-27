@@ -197,6 +197,39 @@ impl Sidebar {
         }
     }
 
+    pub fn favorite_changed(&mut self, id: i64, name: &str, add: bool) {
+        let mut start = 0;
+        for group in &mut self.groups {
+            if group.section != Section::Favorites {
+                start += group.len();
+                continue;
+            }
+            let Some(entries) = &mut group.entries else {
+                return;
+            };
+            let id = id.to_string();
+            let found = entries
+                .iter()
+                .position(|Entry(_, target)| matches!(target, Target::Filter(key) if *key == id));
+            let label = format!("{id} {name}");
+            let pos = self.state.selected().unwrap_or_default();
+            if let Some(index) = found {
+                if !add {
+                    entries.remove(index);
+                    if group.expanded && pos > start + index {
+                        self.state.select(Some(pos - 1));
+                    }
+                }
+            } else if add && label.to_lowercase().contains(&group.query.to_lowercase()) {
+                if group.expanded && pos > start + entries.len() {
+                    self.state.select(Some(pos + 1));
+                }
+                entries.push(Entry(label, Target::Filter(id)));
+            }
+            return;
+        }
+    }
+
     pub fn failed(&mut self) {
         self.error = Some(" Could not open selection. Previous results retained.");
     }

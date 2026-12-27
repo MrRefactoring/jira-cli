@@ -153,12 +153,15 @@ Press **F7** in the JQL editor or between edits in the visual builder to work wi
 | --- | --- |
 | `/` | Search visible filters by name on Cloud or search favorites on Data Center. |
 | `f` | Browse favorites and filter the list locally by name. |
+| `F8` | On Cloud, add the selected or open filter to your favorites or remove it. Press `y` to confirm or Esc to cancel. |
 | `o` | Open by ID. Enter replaces the draft with the filter's JQL. A simple `filter = 42` query prefills the ID. |
 | `n` | Create a filter from the current JQL. Enter a name and review the query. |
 | `u` | Update the JQL of the filter opened or saved in this editor session. |
 | `c` | Save the current JQL under a new name. The copy becomes the current filter. |
 
 Type part of a name and use Up and Down to select a result. Press Down at the end of a Cloud search page to load more. A star marks a favorite. Check the ID and owner to distinguish filters with the same name. Enter replaces the draft with the selected JQL. Esc returns to the menu.
+
+F8 changes your personal favorites and leaves the JQL and sharing settings intact. You can mark a view-only filter as a favorite. The shortcut is available when Cloud reports the favorite status and the CLI profile allows writes. Data Center supports browsing favorites only.
 
 The selected filter shows the edit permission reported by Jira. For **View only**, save a copy to keep your changes. **Edit access unknown** means Jira omitted this permission. A read-only profile blocks all writes regardless of the Jira permission.
 

@@ -182,8 +182,8 @@ pub(crate) async fn interactive(
     cli: &Cli,
     p: &crate::Profile,
     request: jira_rs_cli_tui::FilterRequest,
-) -> std::result::Result<jira_rs_cli_tui::SavedFilter, &'static str> {
-    use jira_rs_cli_tui::FilterRequest;
+) -> std::result::Result<jira_rs_cli_tui::FilterReply, &'static str> {
+    use jira_rs_cli_tui::{FilterReply, FilterRequest};
     let read = async |id| {
         let value = execute(cli, p, &Action::View { id }, false, false)
             .await
@@ -191,8 +191,33 @@ pub(crate) async fn interactive(
         filter_value(&value, Some(id))
     };
     let (action, expected) = match request {
-        FilterRequest::Open(id) => return read(id).await,
+        FilterRequest::Open(id) => return read(id).await.map(FilterReply::Opened),
         _ if p.read_only || cli.dry_run => return Err("Cannot write filters in this mode."),
+        FilterRequest::Favorite(id, add) => {
+            if p.deployment != "cloud" || id <= 0 {
+                return Err("Favorites can only be changed on Cloud.");
+            }
+            let error = "Favorite change not confirmed. Reopen favorites to check.";
+            let sdk = jira::cloud::CloudClient::new(p.client(&p.deployment).map_err(|_| error)?);
+            let value = if add {
+                sdk.filters().set_favourite_for_filter(id).send_raw().await
+            } else {
+                sdk.filters()
+                    .delete_favourite_for_filter(id)
+                    .send_raw()
+                    .await
+            }
+            .map_err(|_| error)?;
+            if filter_id(&value) != Some(id) {
+                return Err(error);
+            }
+            if value["favourite"].as_bool() != Some(add)
+                && read(id).await.map_err(|_| error)?.info.favorite != Some(add)
+            {
+                return Err(error);
+            }
+            return Ok(FilterReply::Favorite);
+        }
         FilterRequest::Create(name, jql) => (
             Action::Create {
                 name,
@@ -223,7 +248,9 @@ pub(crate) async fn interactive(
     let value = execute(cli, p, &action, false, true)
         .await
         .map_err(|_| "Save not confirmed. Check Jira before retrying.")?;
-    filter_value(&value, expected).map_err(|_| "Save not confirmed. Check Jira before retrying.")
+    filter_value(&value, expected)
+        .map(FilterReply::Saved)
+        .map_err(|_| "Save not confirmed. Check Jira before retrying.")
 }
 
 #[cfg(feature = "tui")]
@@ -246,11 +273,16 @@ fn filter_value(
 }
 
 #[cfg(feature = "tui")]
-fn filter_info(value: &Value) -> Option<jira_rs_cli_tui::FilterInfo> {
-    let id = value["id"]
+fn filter_id(value: &Value) -> Option<i64> {
+    value["id"]
         .as_i64()
         .or_else(|| value["id"].as_str()?.parse().ok())
-        .filter(|&id| id > 0)?;
+        .filter(|&id| id > 0)
+}
+
+#[cfg(feature = "tui")]
+fn filter_info(value: &Value) -> Option<jira_rs_cli_tui::FilterInfo> {
+    let id = filter_id(value)?;
     let name = value["name"]
         .as_str()
         .filter(|v| !v.trim().is_empty())?

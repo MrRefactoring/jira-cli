@@ -37,6 +37,18 @@ impl Search {
         self.visible.get(self.index).map(|&i| &self.rows[i])
     }
 
+    pub fn favorite_changed(&mut self, id: i64, add: bool) {
+        if self.favorites && !add {
+            self.rows.retain(|f| f.id != id);
+            self.select_rows();
+            self.index = self.index.min(self.visible.len().saturating_sub(1));
+        } else {
+            for f in self.rows.iter_mut().filter(|f| f.id == id) {
+                f.favorite = Some(add);
+            }
+        }
+    }
+
     pub fn request(&self) -> Option<(Lookup, Duration)> {
         let offset = self.loading?;
         let query = if self.favorites {
@@ -119,7 +131,14 @@ impl Search {
         Action::Stay
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, read_only: bool) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        read_only: bool,
+        star: bool,
+        message: Option<&str>,
+    ) {
         let [header, input, list, details, status, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -161,9 +180,14 @@ impl Search {
         } else {
             ""
         };
-        frame.render_widget(Paragraph::new(note).yellow(), status);
+        frame.render_widget(Paragraph::new(message.unwrap_or(note)).yellow(), status);
         frame.render_widget(
-            Paragraph::new("↑↓ Select   Enter Replace draft   Esc Back").reversed(),
+            Paragraph::new(if star {
+                "↑↓ Select   Enter Replace draft   F8 Toggle favorite   Esc Back"
+            } else {
+                "↑↓ Select   Enter Replace draft   Esc Back"
+            })
+            .reversed(),
             footer,
         );
     }

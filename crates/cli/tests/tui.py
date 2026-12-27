@@ -28,8 +28,23 @@ class Jira(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def favorite(self, add):
+        assert self.path == "/rest/api/3/filter/812/favourite"
+        assert not int(self.headers.get("Content-Length", 0))
+        writes.append((self.command, self.path))
+        if server.wrong_favorite:
+            return self.reply({"id": "999", "favourite": add})
+        server.saved["favourite"] = add
+        server.picker_filters[-1]["favourite"] = add
+        return self.reply({"id": 812} if add else {"id": "812", "favourite": False})
+
+    def do_DELETE(self):
+        return self.favorite(False)
+
     def do_PUT(self):
         path = urlsplit(self.path).path
+        if path.endswith("/favourite"):
+            return self.favorite(True)
         if path.endswith("/filter/812"):
             change = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append((path, change))
@@ -203,7 +218,7 @@ class Jira(BaseHTTPRequestHandler):
         if url.path.endswith("/filter/favourite"):
             requests.append((url.path, None))
             if getattr(server, "picker_filters", None):
-                return self.reply(server.picker_filters)
+                return self.reply([item for item in server.picker_filters if item.get("favourite", True)])
             return self.reply([{"name": "Release", "id": "51"}])
         if url.path.endswith("/issue/DEV-1/transitions"):
             assert parse_qs(url.query)["expand"] == ["transitions.fields"]
@@ -691,7 +706,7 @@ def saved_filters(binary, deployment, root):
     f7 = b"\x1b[18~"
     for readonly in (False, True):
         writes.clear()
-        server.saved = dict(id="812", name="Operations", jql="project = OPS", description="Original")
+        server.saved = dict(id="812", name="Operations", jql="project = OPS", description="Original", favourite=True)
         master, slave = pty.openpty()
         try:
             termios.tcsetwinsize(slave, (25, 144))
@@ -720,7 +735,7 @@ def saved_filters(binary, deployment, root):
                     step(b"\x1bOQ", b"\x1b[?25h")
                     step(b"\x15project = DEV" + f7, b"Read-only" if readonly else b"Update JQL")
                     if readonly:
-                        step(b"u", b"profile.")
+                        step(b"\x1b[19~yu", b"profile.")
                         assert not writes
                     else:
                         step(b"u", b"Replace")
@@ -767,6 +782,8 @@ def filter_picker(binary, deployment, root):
         {"id": "812", "name": "Operations", "owner": {"displayName": "Riley"}, access: False, "favourite": True},
     ]
     server.saved = dict(id="812", name="Operations", jql="project = OPS")
+    server.wrong_favorite = False
+    f8 = b"\x1b[19~"
     writes.clear()
     requests.clear()
     master, slave = pty.openpty()
@@ -787,10 +804,30 @@ def filter_picker(binary, deployment, root):
                 step(b"\x1b", b"Esc Return")
                 step(b"/oper", b"Morgan")
                 step(b"\x1b[B", b"Riley")
+                if cloud:
+                    step(f8, b"Confirm")
+                    step(b"\x1b", b"\x1b[?25l")
+                    assert not writes
+                    server.wrong_favorite = True
+                    step(f8 + b"y", b"confirmed.")
+                    server.wrong_favorite = False
+                    step(f8 + b"y", b"favorites.")
                 step(b"\r", b"Filter opened")
                 step(b"\x15project = NEW\x1b[18~", b"Riley")
                 step(b"u", b"instead.")
-                assert not writes
+                if cloud:
+                    step(f8 + b"y", b"favorites.")
+                    step(b"foper", b"Morgan")
+                    step(b"\x1b[B", b"Riley")
+                    step(f8 + b"y", b"favorites.")
+                    step(b"\x1b", b"Esc Return")
+                    step(f8, b"Confirm")
+                    step(b"\x1b", b"\x1b[?25l")
+                    assert writes == [(method, "/rest/api/3/filter/812/favourite")
+                                      for method in ("DELETE", "DELETE", "PUT", "DELETE")], writes
+                else:
+                    step(f8 + b"yu", b"instead.")
+                    assert not writes
                 step(b"\x1b", b"\x1b[?25h")
                 step(b"\x1b", b"Quit")
                 os.write(master, b"q")
@@ -798,7 +835,7 @@ def filter_picker(binary, deployment, root):
                 paths = [path for path, _ in requests if "/filter/" in path]
                 base = "/rest/api/3/filter/" if cloud else "/rest/api/2/filter/"
                 assert paths == [base + suffix for suffix in (
-                    ["favourite", "search", "search", "812"] if cloud else ["favourite", "favourite", "812"]
+                    ["favourite", "search", "search", "812", "812", "favourite"] if cloud else ["favourite", "favourite", "812"]
                 )], paths
             finally:
                 if child.poll() is None:

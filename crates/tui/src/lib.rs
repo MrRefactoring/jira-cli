@@ -8,7 +8,7 @@ mod drafts;
 mod field_kind;
 mod filters;
 mod saved_filters;
-pub use saved_filters::{FilterInfo, FilterRequest, SavedFilter};
+pub use saved_filters::{FilterInfo, FilterReply, FilterRequest, SavedFilter};
 mod markdown;
 mod picker;
 pub use picker::{Source, choice_id, choice_value, multiple, selectable};
@@ -907,7 +907,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         impl AsyncFn(IssueRequest) -> std::result::Result<IssueReply, &'static str>,
         impl AsyncFn(RankChange) -> std::result::Result<(), &'static str>,
         impl AsyncFn(CreateRequest) -> CreateReply,
-        impl AsyncFn(FilterRequest) -> std::result::Result<SavedFilter, &'static str>,
+        impl AsyncFn(FilterRequest) -> std::result::Result<FilterReply, &'static str>,
     >,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
@@ -1317,9 +1317,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 }
             }
             Action::Filter(request) => {
-                let loading = matches!(request, FilterRequest::Open(_));
-                let result = (start.filter)(request).await;
-                browser.filter_result(loading, result);
+                browser.filter_result((start.filter)(request).await);
             }
             Action::Validate => {
                 browser.notice = Some(

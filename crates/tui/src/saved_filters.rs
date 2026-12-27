@@ -45,7 +45,14 @@ pub struct SavedFilter {
     pub jql: String,
 }
 
+pub enum FilterReply {
+    Opened(SavedFilter),
+    Saved(SavedFilter),
+    Favorite,
+}
+
 pub enum FilterRequest {
+    Favorite(i64, bool),
     Open(i64),
     Create(String, String),
     Update(SavedFilter, String),
@@ -63,6 +70,7 @@ enum Step {
 #[derive(Default)]
 pub(super) struct Session {
     current: Option<SavedFilter>,
+    favorite: Option<(i64, bool)>,
     step: Option<Step>,
     text: String,
     cursor: usize,
@@ -81,9 +89,39 @@ impl Session {
         self.message = None;
     }
 
+    fn target(&self) -> Option<&FilterInfo> {
+        match &self.step {
+            Some(Step::Search(search)) => search.selected(),
+            Some(Step::Menu) => self.current.as_ref().map(|f| &f.info),
+            _ => None,
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent, draft: &str, read_only: bool, dc: bool) -> Action {
         use KeyCode::*;
         self.message = None;
+        if let Some((id, add)) = self.favorite {
+            match key.code {
+                Char('y') if !read_only && !dc => {
+                    return Action::Filter(FilterRequest::Favorite(id, add));
+                }
+                Esc => self.favorite = None,
+                _ => {}
+            }
+            return Action::Stay;
+        }
+        if key.code == F(8)
+            && !read_only
+            && !dc
+            && let Some(filter) = self.target()
+        {
+            if let Some(starred) = filter.favorite {
+                self.favorite = Some((filter.id, !starred));
+            } else {
+                self.message = Some("Favorite status unknown. Check the favorites list.");
+            }
+            return Action::Stay;
+        }
         if let Some(Step::Search(search)) = &mut self.step {
             if key.code == Esc {
                 self.show();
@@ -198,8 +236,22 @@ impl Session {
         let block = Block::bordered().title(" Saved filters ");
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let hint_text = if let Some((id, add)) = self.favorite {
+            Some(format!(
+                "{} #{}?  y Confirm   Esc Cancel",
+                if add {
+                    "Add to favorites"
+                } else {
+                    "Remove from favorites"
+                },
+                id
+            ))
+        } else {
+            self.message.map(str::to_owned)
+        };
+        let star = !dc && !read_only && self.target().is_some_and(|f| f.favorite.is_some());
         if let Step::Search(search) = step {
-            search.draw(frame, inner, read_only);
+            search.draw(frame, inner, read_only, star, hint_text.as_deref());
             return;
         }
         let [title, prompt, input, query, message, footer] = Layout::vertical([
@@ -254,13 +306,14 @@ impl Session {
         self.scroll = self.scroll.min(max.try_into().unwrap_or(u16::MAX));
         frame.render_widget(preview.scroll((self.scroll, 0)), query);
         frame.render_widget(
-            Paragraph::new(self.message.unwrap_or_default())
+            Paragraph::new(hint_text.unwrap_or_default())
                 .yellow()
                 .wrap(Wrap { trim: false }),
             message,
         );
         let keys = match step {
             Step::ConfirmNew | Step::ConfirmUpdate => "y Confirm   Esc Cancel   ↑↓ Scroll JQL",
+            _ if star => "Esc Return to JQL   F8 Toggle favorite",
             _ => "Esc Return to JQL",
         };
         frame.render_widget(Paragraph::new(keys).reversed(), footer);
@@ -268,39 +321,63 @@ impl Session {
 }
 
 impl Browser {
-    pub(super) fn filter_result(
-        &mut self,
-        loading: bool,
-        result: std::result::Result<SavedFilter, &'static str>,
-    ) {
+    pub(super) fn filter_result(&mut self, result: std::result::Result<FilterReply, &'static str>) {
+        let (mut filter, loading) = match result {
+            Err(message) => {
+                if self.saved.favorite.take().is_none() {
+                    self.saved.show();
+                }
+                self.saved.message = Some(message);
+                return;
+            }
+            Ok(FilterReply::Favorite) => {
+                let Some((id, add)) = self.saved.favorite.take() else {
+                    return;
+                };
+                if let Some(f) = self.saved.target() {
+                    self.sidebar.favorite_changed(id, &f.name, add);
+                }
+                if let Some(f) = &mut self.saved.current
+                    && f.info.id == id
+                {
+                    f.info.favorite = Some(add);
+                }
+                if let Some(Step::Search(search)) = &mut self.saved.step {
+                    search.favorite_changed(id, add);
+                }
+                self.saved.message = Some(if add {
+                    "Added to favorites."
+                } else {
+                    "Removed from favorites."
+                });
+                return;
+            }
+            Ok(FilterReply::Opened(filter)) => (filter, true),
+            Ok(FilterReply::Saved(filter)) => (filter, false),
+        };
         let selected = match &self.saved.step {
-            Some(Step::Search(search)) => search.selected().cloned(),
-            Some(Step::ConfirmUpdate) => self.saved.current.as_ref().map(|f| f.info.clone()),
+            Some(Step::Search(search)) => search.selected(),
+            Some(Step::ConfirmUpdate) => self.saved.current.as_ref().map(|f| &f.info),
             _ => None,
         };
-        self.saved.show();
-        match result {
-            Err(message) => self.saved.message = Some(message),
-            Ok(mut filter) => {
-                if let Some(info) = selected.filter(|i| i.id == filter.info.id) {
-                    filter.info.owner = filter.info.owner.or(info.owner);
-                    filter.info.writable = filter.info.writable.or(info.writable);
-                    filter.info.favorite = filter.info.favorite.or(info.favorite);
-                }
-                if loading {
-                    self.draft.clone_from(&filter.jql);
-                    self.cursor = self.draft.len();
-                    if self.builder.is_some() {
-                        self.builder = Builder::parse(&self.draft);
-                    }
-                    self.hints.close();
-                    self.saved.step = None;
-                    self.feedback = Some(" Filter opened. F7 Saved filters.");
-                } else {
-                    self.saved.message = Some("Filter saved. Esc to continue editing.");
-                }
-                self.saved.current = Some(filter);
-            }
+        if let Some(info) = selected.filter(|i| i.id == filter.info.id) {
+            filter.info.owner = filter.info.owner.or_else(|| info.owner.clone());
+            filter.info.writable = filter.info.writable.or(info.writable);
+            filter.info.favorite = filter.info.favorite.or(info.favorite);
         }
+        self.saved.show();
+        if loading {
+            self.draft.clone_from(&filter.jql);
+            self.cursor = self.draft.len();
+            if self.builder.is_some() {
+                self.builder = Builder::parse(&self.draft);
+            }
+            self.hints.close();
+            self.saved.step = None;
+            self.feedback = Some(" Filter opened. F7 Saved filters.");
+        } else {
+            self.saved.message = Some("Filter saved. Esc to continue editing.");
+        }
+        self.saved.current = Some(filter);
     }
 }
