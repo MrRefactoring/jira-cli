@@ -99,6 +99,16 @@ fn body(
 
 pub async fn run(cli: &Cli, action: &Action) -> Result<Value> {
     let (p, offline) = request_profile(cli, false)?;
+    execute(cli, &p, action, offline, cli.yes).await
+}
+
+async fn execute(
+    cli: &Cli,
+    p: &crate::Profile,
+    action: &Action,
+    offline: bool,
+    confirmed: bool,
+) -> Result<Value> {
     let dc = p.deployment == "dc";
     let client = || p.client(&p.deployment);
     let mut args = generated::Args::default();
@@ -139,7 +149,7 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<Value> {
     };
     let command = format!("{} filters {operation}", p.deployment);
     let op = generated::find(&command)?;
-    guard(p.read_only, &op.method, cli.yes, cli.dry_run)?;
+    guard(p.read_only, &op.method, confirmed, cli.dry_run)?;
     if let Some(id) = id {
         args.0.insert("id".into(), json!(id));
     }
@@ -165,4 +175,74 @@ pub async fn run(cli: &Cli, action: &Action) -> Result<Value> {
         return Ok(api::preview(&req));
     }
     Ok(c.send_raw(&req).await?)
+}
+
+#[cfg(feature = "tui")]
+pub(crate) async fn interactive(
+    cli: &Cli,
+    p: &crate::Profile,
+    request: jira_rs_cli_tui::FilterRequest,
+) -> std::result::Result<jira_rs_cli_tui::SavedFilter, &'static str> {
+    use jira_rs_cli_tui::FilterRequest;
+    let read = async |id| {
+        let value = execute(cli, p, &Action::View { id }, false, false)
+            .await
+            .map_err(|_| "Cannot read filter. Check its ID and permissions.")?;
+        filter_value(&value, Some(id))
+    };
+    let (action, expected) = match request {
+        FilterRequest::Open(id) => return read(id).await,
+        _ if p.read_only || cli.dry_run => return Err("Cannot write filters in this mode."),
+        FilterRequest::Create(name, jql) => (
+            Action::Create {
+                name,
+                jql,
+                description: None,
+            },
+            None,
+        ),
+        FilterRequest::Update(original, jql) => {
+            if read(original.id).await? != original {
+                return Err("Filter changed in Jira. Reopen it or save a copy.");
+            }
+            (
+                Action::Edit {
+                    id: original.id,
+                    name: (p.deployment != "dc").then_some(original.name),
+                    jql: Some(jql),
+                    description: None,
+                },
+                Some(original.id),
+            )
+        }
+    };
+    let value = execute(cli, p, &action, false, true)
+        .await
+        .map_err(|_| "Save not confirmed. Check Jira before retrying.")?;
+    filter_value(&value, expected).map_err(|_| "Save not confirmed. Check Jira before retrying.")
+}
+
+#[cfg(feature = "tui")]
+fn filter_value(
+    value: &Value,
+    expected: Option<i64>,
+) -> std::result::Result<jira_rs_cli_tui::SavedFilter, &'static str> {
+    let invalid = "Incomplete Jira filter response.";
+    let id = value["id"]
+        .as_i64()
+        .or_else(|| value["id"].as_str()?.parse().ok())
+        .filter(|&id| id > 0 && expected.is_none_or(|target| target == id))
+        .ok_or(invalid)?;
+    let field = |key: &str| {
+        value[key]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or(invalid)
+    };
+    Ok(jira_rs_cli_tui::SavedFilter {
+        id,
+        name: field("name")?,
+        jql: field("jql")?,
+    })
 }

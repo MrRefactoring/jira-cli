@@ -576,7 +576,7 @@ impl Builder {
         self.error = None;
     }
 
-    fn parse(source: &str) -> Option<Self> {
+    pub(super) fn parse(source: &str) -> Option<Self> {
         let parsed = parse(source);
         if !parsed.diagnostics().is_empty() {
             return None;
@@ -901,7 +901,7 @@ impl Builder {
                 } else {
                     "a AND   o OR   n NOT   Space Switch group   s Sort   d Delete"
                 },
-                " Enter Edit   F2 JQL   F5 Validate   Ctrl+S Search   Esc Cancel",
+                " Enter Edit   F2 JQL   F7 Saved filters   F5 Validate   Ctrl+S Search   Esc Cancel",
             )
         };
         frame.render_widget(
@@ -982,6 +982,7 @@ impl Browser {
             let last = builder.rows.len().saturating_sub(1);
             match key.code {
                 F(2) => return Some(Action::Stay),
+                F(7) => self.saved.show(),
                 Esc => {
                     self.mode = Mode::Browse;
                     return Some(Action::Stay);

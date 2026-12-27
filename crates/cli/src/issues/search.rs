@@ -186,6 +186,7 @@ impl Search {
                     refresh_seconds: settings.and_then(|t| t.refresh_seconds).unwrap_or(30),
                     read_only: p.read_only,
                     dc: p.deployment == "dc",
+                    filter: async |request| crate::filters::interactive(cli, &p, request).await,
                     create: async |request| super::create_form::run(cli, &p, request).await,
                     rank: async |change| super::board::rank(&p, change).await,
                     issue: async |request| super::issue_actions::run(cli, &p, request).await,

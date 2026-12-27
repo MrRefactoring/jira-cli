@@ -147,6 +147,17 @@ Use the arrow keys or `j` and `k` to move, Enter to toggle details, and `q` to e
 
 ### Build visual filters
 
+Press **F7** in the JQL editor or between edits in the visual builder to work with saved Jira filters.
+
+| Key | Action |
+| --- | --- |
+| `o` | Open by ID. Enter replaces the draft with the filter's JQL. A simple `filter = 42` query prefills the ID. |
+| `n` | Create a filter from the current JQL. Enter a name and review the query. |
+| `u` | Update the JQL of the filter opened or saved in this editor session. |
+| `c` | Save the current JQL under a new name. The copy becomes the current filter. |
+
+Use Up and Down to scroll through long queries before confirming. Press `y` to confirm a write or Esc to cancel. New filters and copies use Jira's default sharing settings. Copies include the new name and JQL only. Before an update, the CLI reads the filter again. If its name or JQL changed, reopen it or save a copy. The check and the write are separate requests. A read-only profile can open filters. Saving leaves the results unchanged until you run the search.
+
 Press Ctrl+F and then F2 to switch between JQL and visual filters. The rows show nested groups, conditions and sort keys. The header shows the resulting JQL. Switching modes alone preserves the original text. Queries with syntax errors, repeated history predicates, or unsupported nesting stay in the JQL editor.
 
 | Key | Action |

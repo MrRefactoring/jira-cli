@@ -7,6 +7,8 @@ pub use conflicts::Conflict;
 mod drafts;
 mod field_kind;
 mod filters;
+mod saved_filters;
+pub use saved_filters::{FilterRequest, SavedFilter};
 mod markdown;
 mod picker;
 pub use picker::{Source, choice_id, choice_value, multiple, selectable};
@@ -67,6 +69,7 @@ struct Browser {
     filter: String,
     draft: String,
     cursor: usize,
+    saved: saved_filters::Session,
     hints: Hints,
     notice: Option<Validation>,
     search_failed: bool,
@@ -119,6 +122,7 @@ impl Browser {
             filter: String::new(),
             draft: String::new(),
             cursor: 0,
+            saved: Default::default(),
             hints: Hints::default(),
             notice: None,
             search_failed: false,
@@ -248,6 +252,10 @@ impl Browser {
     }
 
     fn draw(&mut self, frame: &mut Frame) {
+        if self.saved.open() {
+            self.saved.draw(frame, &self.draft, self.read_only);
+            return;
+        }
         let area = frame.area();
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(2),
@@ -514,7 +522,7 @@ impl Browser {
                 " ↑↓ Select  Enter/Tab Insert  Esc Dismiss  F5 Validate"
             }
             Mode::Query => {
-                " F2 Filters  Ctrl+Space Suggest  F5 Validate  Enter Search  Ctrl+U Clear  Esc Cancel"
+                " F2 Filters  F7 Saved filters  Ctrl+Space Suggest  F5 Validate  Enter Search  Ctrl+U Clear  Esc Cancel"
             }
             Mode::Find => " Enter Apply  Ctrl+U Clear  Esc Cancel",
         };
@@ -624,6 +632,9 @@ impl Browser {
         }
         self.feedback = None;
         self.created = None;
+        if self.saved.open() {
+            return self.saved.key(key, &self.draft, self.read_only);
+        }
         if self.conflicts.is_some() {
             if !ctrl {
                 self.conflict_key(key.code)
@@ -679,6 +690,11 @@ impl Browser {
         if self.mode == Mode::Query {
             if let Some(action) = self.visual_key(key) {
                 return action;
+            }
+            if key.code == F(7) {
+                self.hints.close();
+                self.saved.show();
+                return Action::Stay;
             }
             if key.code == Null || (ctrl && matches!(key.code, Char(' ' | '@'))) {
                 self.hints.update(&self.draft, self.cursor, true);
@@ -780,6 +796,7 @@ impl Browser {
             Esc => return Action::Quit,
             Char('r') => return self.reload(),
             Char('f') if ctrl => {
+                self.saved = Default::default();
                 self.mode = Mode::Query;
                 self.draft = self.query.clone();
                 self.cursor = self.draft.len();
@@ -819,6 +836,7 @@ enum Action {
     MoveCard(Box<CardMove>),
     PreviewSprint(i64, i64),
     SaveSprint(Box<SprintChange>),
+    Filter(FilterRequest),
     Search(String),
     Validate,
 }
@@ -864,7 +882,8 @@ pub struct View {
     pub board: Option<Board>,
 }
 
-pub struct Start<W, P, T, M, I, R, C> {
+pub struct Start<W, P, T, M, I, R, C, S> {
+    pub filter: S,
     pub drafts: Option<Result<jira_rs_cli_core::drafts::Store>>,
     pub create: C,
     pub rank: R,
@@ -888,6 +907,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         impl AsyncFn(IssueRequest) -> std::result::Result<IssueReply, &'static str>,
         impl AsyncFn(RankChange) -> std::result::Result<(), &'static str>,
         impl AsyncFn(CreateRequest) -> CreateReply,
+        impl AsyncFn(FilterRequest) -> std::result::Result<SavedFilter, &'static str>,
     >,
     load: impl AsyncFn(NavRequest) -> Result<NavPage>,
     open: impl AsyncFn(Target, bool) -> Result<View>,
@@ -929,7 +949,9 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
             navigation = None;
             continue 'screen;
         }
-        let request = if let Some(p) = &browser.picker {
+        let request = if browser.saved.open() {
+            None
+        } else if let Some(p) = &browser.picker {
             p.request()
         } else {
             match &browser.issue_menu {
@@ -1006,7 +1028,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     Action::Stay
                 }
                 Event::Mouse(_) if browser.form_calendar.is_some() => continue,
-                Event::Mouse(_) if browser.builder.is_some() => continue,
+                Event::Mouse(_) if browser.saved.open() || browser.builder.is_some() => continue,
                 Event::Mouse(_) if browser.conflicts.is_some() || browser.drafts.open() => continue,
                 Event::Mouse(_) if browser.picker.is_some() => continue,
                 Event::Mouse(_) if browser.create.is_some() => continue,
@@ -1291,6 +1313,11 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                 if let Some(forget) = reset.take() {
                     forget()?;
                 }
+            }
+            Action::Filter(request) => {
+                let loading = matches!(request, FilterRequest::Open(_));
+                let result = (start.filter)(request).await;
+                browser.filter_result(loading, result);
             }
             Action::Validate => {
                 browser.notice = Some(

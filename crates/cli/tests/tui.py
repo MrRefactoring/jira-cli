@@ -30,6 +30,11 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlsplit(self.path).path
+        if path.endswith("/filter/812"):
+            change = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            writes.append((path, change))
+            server.saved.update(change)
+            return self.reply(server.saved)
         if path == "/rest/agile/1.0/issue/rank":
             change = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append((path, change))
@@ -49,6 +54,10 @@ class Jira(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path in ("/rest/api/3/filter", "/rest/api/2/filter"):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            writes.append((url.path, body))
+            return self.reply(dict(body, id="813"))
         if url.path in ("/rest/api/3/issue", "/rest/api/2/issue"):
             writes.append((url.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             return self.reply({} if server.unknown_create else {"key": "DEV-505", "id": "505"}, 201)
@@ -354,6 +363,9 @@ class Jira(BaseHTTPRequestHandler):
                                    "startAt": offset, "maxResults": 1, "total": 1 if name else 2})
             except (BrokenPipeError, ConnectionResetError):
                 return
+        if url.path.endswith("/filter/812"):
+            requests.append((url.path, None))
+            return self.reply(server.saved)
         if url.path.endswith("/filter/42"):
             requests.append((url.path, None))
             return self.reply({"errorMessages": ["Unavailable"]}, server.filter_error)
@@ -661,6 +673,78 @@ def exercise(binary, command, deployment, path):
     finally:
         os.close(master)
         os.close(slave)
+
+
+def saved_filters(binary, deployment, root):
+    server.deployment = deployment
+    env = dict(HOME=root, JIRA_CONFIG_DIR=root, JIRA_CACHE_DIR=root, JIRA_NO_COMPLETION="1",
+               JIRA_HOST=f"http://127.0.0.1:{server.server_port}", JIRA_TYPE=deployment, TERM="xterm-256color")
+    base = "/rest/api/3/filter" if deployment == "cloud" else "/rest/api/2/filter"
+    f7 = b"\x1b[18~"
+    for readonly in (False, True):
+        writes.clear()
+        server.saved = dict(id="812", name="Operations", jql="project = OPS", description="Original")
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (25, 144))
+            args = ["--read-only"] if readonly else []
+            with subprocess.Popen([binary, "tui", "--no-config", "--filter", "812", *args],
+                                  env=env, cwd=root, stdin=slave, stdout=slave, stderr=slave) as child:
+                def step(keys, expected):
+                    os.write(master, keys)
+                    return until(master, expected)
+
+                try:
+                    until(master, b"Quit")
+                    step(b"\x06", b"\x1b[?25h")
+                    step(b"\x1bOQ", b"Visual")
+                    step(f7, b"Read-only" if readonly else b"Create filter")
+                    if not readonly:
+                        step(b"nLaunch\r", b"sharing")
+                        assert not writes
+                        step(b"y", b"saved.")
+                        assert writes == [(base, {"name": "Launch", "jql": "filter = 812"})], writes
+                        writes.clear()
+                        step(b"\x1b", b"Visual")
+                        step(f7, b"Update JQL")
+                    step(b"o", b"812")
+                    step(b"\r", b"Filter opened")
+                    step(b"\x1bOQ", b"\x1b[?25h")
+                    step(b"\x15project = DEV" + f7, b"Read-only" if readonly else b"Update JQL")
+                    if readonly:
+                        step(b"u", b"profile.")
+                        assert not writes
+                    else:
+                        step(b"u", b"Replace")
+                        assert not writes
+                        step(b"y", b"saved.")
+                        change = {"jql": "project = DEV"}
+                        if deployment == "cloud":
+                            change["name"] = "Operations"
+                        assert writes == [(base + "/812", change)], writes
+                        step(b"\x1b", b"\x1b[?25h")
+                        step(b"\x15project = NEW" + f7 + b"u", b"Replace")
+                        server.saved["jql"] = "project = OTHER"
+                        step(b"y", b"changed")
+                        assert len(writes) == 1
+                        step(b"c", b"New")
+                        step(b"Snapshot\r", b"sharing")
+                        step(b"\x1b", b"\x1b[?25h")
+                        assert len(writes) == 1
+                        step(f7 + b"cSnapshot\r", b"sharing")
+                        step(b"y", b"saved.")
+                        assert writes[1:] == [(base, {"name": "Snapshot", "jql": "project = NEW"})], writes
+                        assert server.saved["jql"] == "project = OTHER"
+                    step(b"\x1b", b"\x1b[?25h")
+                    step(b"\x1b", b"Quit")
+                    os.write(master, b"q")
+                    assert child.wait(timeout=5) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
 
 
 def cached_labels(binary, deployment, root):
@@ -1777,4 +1861,6 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0)
             drafts(binaries / binary, deployment, root)
         with tempfile.TemporaryDirectory() as root:
             cached_labels(binaries / binary, deployment, root)
+        with tempfile.TemporaryDirectory() as root:
+            saved_filters(binaries / binary, deployment, root)
     server.shutdown()
