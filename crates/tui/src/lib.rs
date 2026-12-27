@@ -342,6 +342,9 @@ impl Browser {
         frame.render_widget(Paragraph::new(message), second);
         if let Some(builder) = &self.builder {
             builder.draw(frame, body, footer, &self.hints);
+            if let Some(picker) = &self.picker {
+                picker.draw(frame)
+            }
             return;
         }
         let body = if let Some(board) = &self.board

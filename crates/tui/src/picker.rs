@@ -126,7 +126,9 @@ pub fn choice_value(id: &str, m: &Value, raw: &str, dc: bool) -> Option<Value> {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Picker {
+    jql: Option<String>,
     remote: Option<Source>,
     items: Vec<Suggestion>,
     query: String,
@@ -138,6 +140,49 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    fn literal_key(raw: &str) -> Option<String> {
+        let value = if raw.starts_with('"') {
+            serde_json::from_str::<String>(raw).ok()?
+        } else if raw.starts_with('\'') {
+            raw.strip_prefix('\'')?
+                .strip_suffix('\'')?
+                .replace("\\'", "'")
+                .replace("\\\\", "\\")
+        } else {
+            raw.to_owned()
+        };
+        (!value.is_empty() && !value.chars().any(char::is_control)).then_some(value)
+    }
+
+    pub fn jql(field: String, values: Vec<String>) -> Option<Self> {
+        let mut selected = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for value in values {
+            if seen.insert(Self::literal_key(&value)?) {
+                selected.push(value);
+            }
+        }
+        let mut picker = Self {
+            jql: Some(field),
+            selected,
+            multi: true,
+            pending: true,
+            ..Default::default()
+        };
+        picker.include_selected();
+        Some(picker)
+    }
+
+    fn include_selected(&mut self) {
+        if self.jql.is_some() && self.query.is_empty() {
+            for value in &self.selected {
+                if !self.items.iter().any(|item| &item.value == value) {
+                    self.items.push(Suggestion::new(value.clone(), None));
+                }
+            }
+        }
+    }
+
     pub fn new(
         id: &str,
         m: &Value,
@@ -196,23 +241,34 @@ impl Picker {
             pending: remote.is_some(),
             remote,
             items,
-            query: String::new(),
             selected,
             multi,
-            index: 0,
-            failed: false,
+            ..Default::default()
         })
     }
 
     fn live(&self) -> bool {
-        matches!(
-            self.remote,
-            Some(Source::Projects | Source::Users | Source::Assignees(_) | Source::Sprints(None))
-        )
+        self.jql.is_some()
+            || matches!(
+                self.remote,
+                Some(
+                    Source::Projects | Source::Users | Source::Assignees(_) | Source::Sprints(None)
+                )
+            )
     }
     pub fn request(&self) -> Option<(Lookup, Duration)> {
         if !self.pending {
             return None;
+        }
+        if let Some(field) = &self.jql {
+            return Some((
+                Lookup::Values(super::Values {
+                    field: field.clone(),
+                    predicate: None,
+                    prefix: self.query.clone(),
+                }),
+                Duration::from_millis(300),
+            ));
         }
         let live = self.live();
         Some((
@@ -239,6 +295,26 @@ impl Picker {
                             || s.value.parse::<i64>().is_ok_and(|id| id > 0))
                 })
                 .collect();
+            if self.jql.is_some() {
+                let originals: std::collections::HashMap<_, _> = self
+                    .selected
+                    .iter()
+                    .filter_map(|raw| Some((Self::literal_key(raw)?, raw)))
+                    .collect();
+                let mut seen = std::collections::HashSet::new();
+                self.items.retain_mut(|item| {
+                    item.value = super::completion::literal(&item.value);
+                    let Some(key) = Self::literal_key(&item.value) else {
+                        return false;
+                    };
+                    if let Some(raw) = originals.get(&key) {
+                        item.value.clone_from(raw);
+                    }
+                    seen.insert(key)
+                });
+                self.include_selected();
+                self.index = 0;
+            }
         } else {
             self.failed = true;
         }
@@ -258,6 +334,7 @@ impl Picker {
         match key.code {
             Up => self.index = self.index.saturating_sub(1),
             Down => self.index = (self.index + 1).min(self.matches().count().saturating_sub(1)),
+            Enter if self.jql.is_some() && self.selected.is_empty() => return None,
             Enter if self.multi => return Some(self.selected.join(", ")),
             Tab | Enter => {
                 let value = self.matches().nth(self.index)?.value.clone();
@@ -285,7 +362,8 @@ impl Picker {
                 if self.live() {
                     self.pending = true;
                     self.failed = false;
-                    self.items.clear()
+                    self.items.clear();
+                    self.include_selected()
                 }
             }
         }
@@ -296,7 +374,11 @@ impl Picker {
         let w = area.width.min(72);
         let h = area.height.min(15);
         let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-        let block = Block::bordered().title(" Find value ");
+        let block = Block::bordered().title(if self.jql.is_some() {
+            " Filter values "
+        } else {
+            " Find value "
+        });
         let [query, list, help] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -341,7 +423,9 @@ impl Picker {
                 &mut ListState::default().with_selected(Some(self.index)),
             );
         }
-        let hint = if self.multi {
+        let hint = if self.jql.is_some() && self.selected.is_empty() {
+            "Tab Select at least one value · Esc Cancel".into()
+        } else if self.multi {
             format!(
                 "Tab Toggle · Enter Apply ({}) · Esc Cancel",
                 self.selected.len()
@@ -360,7 +444,9 @@ impl Browser {
             if key.code == Esc {
                 self.picker = None
             } else if let Some(value) = picker.key(key) {
-                if let Some(form) = &mut self.create {
+                if let Some(builder) = &mut self.builder {
+                    builder.pick(value, picker.selected.len())
+                } else if let Some(form) = &mut self.create {
                     form.pick(value)
                 } else if let Some(form) = &mut self.moves {
                     form.pick(value)
@@ -381,5 +467,33 @@ impl Browser {
                 .or_else(|| self.moves.as_ref().and_then(|d| d.picker(board, self.dc)));
         }
         self.picker.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_original_literals_across_searches() {
+        let mut picker =
+            Picker::jql("labels".into(), vec!["'A, B'".into(), "\"001\"".into()]).unwrap();
+        let results = |values: &[&str]| {
+            Some(Response::Values(
+                values
+                    .iter()
+                    .map(|v| Suggestion::new((*v).into(), None))
+                    .collect(),
+            ))
+        };
+        picker.receive(results(&["A, B", "001", "001"]));
+        assert_eq!(picker.items.len(), 2);
+        picker.key(KeyCode::Char('T').into());
+        picker.receive(results(&["Team \"red\""]));
+        picker.key(KeyCode::Tab.into());
+        assert_eq!(
+            picker.key(KeyCode::Enter.into()).as_deref(),
+            Some(r#"'A, B', "001", "Team \"red\"""#)
+        );
     }
 }

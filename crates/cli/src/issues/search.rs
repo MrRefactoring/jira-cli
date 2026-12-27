@@ -395,9 +395,6 @@ fn visual_filters(query: &str) -> Option<super::Filters> {
                     fields.unresolved = true;
                     continue;
                 }
-                if op != "=" {
-                    return None;
-                }
                 let slot = match name.as_str() {
                     "project" => &mut fields.project,
                     "issuetype" => &mut fields.kind,
@@ -410,29 +407,59 @@ fn visual_filters(query: &str) -> Option<super::Filters> {
                 if slot.is_some() {
                     return None;
                 }
-                let item = if name == "assignee" && raw.eq_ignore_ascii_case("currentUser()") {
-                    "@me".into()
-                } else if value.kind != Kind::Literal
-                    || raw.starts_with('\'')
-                    || raw.eq_ignore_ascii_case("empty")
-                    || raw.eq_ignore_ascii_case("null")
-                {
-                    return None;
-                } else if raw.starts_with('"') {
-                    serde_json::from_str::<String>(raw).ok()?
-                } else {
-                    raw.to_owned()
-                };
-                if item.contains(',')
-                    || item.is_empty()
-                    || (item == "@me" && !raw.eq_ignore_ascii_case("currentUser()"))
-                {
-                    return None;
+                if op == "=" && name == "assignee" && raw.eq_ignore_ascii_case("currentUser()") {
+                    *slot = Some("@me".into());
+                    continue;
                 }
-                *slot = Some(item);
+                let values = if op == "=" {
+                    std::slice::from_ref(value)
+                } else if op.eq_ignore_ascii_case("IN")
+                    && value.kind == Kind::List
+                    && value.children.len() > 1
+                {
+                    value.children.as_slice()
+                } else {
+                    return None;
+                };
+                let mut items = Vec::new();
+                for node in values {
+                    let raw = &query[node.span.clone()];
+                    if node.kind != Kind::Literal
+                        || raw.starts_with('\'')
+                        || raw.eq_ignore_ascii_case("empty")
+                        || raw.eq_ignore_ascii_case("null")
+                    {
+                        return None;
+                    }
+                    let item = if raw.starts_with('"') {
+                        serde_json::from_str::<String>(raw).ok()?
+                    } else {
+                        raw.to_owned()
+                    };
+                    if item.contains(',') || item.is_empty() || item == "@me" || item.trim() != item
+                    {
+                        return None;
+                    }
+                    items.push(item);
+                }
+                *slot = Some(items.join(","));
             }
             _ => return None,
         }
     }
     (fields != super::Filters::default()).then_some(fields)
+}
+
+#[cfg(all(test, feature = "tui"))]
+#[test]
+fn restores_only_representable_lists() {
+    let filters = visual_filters(r#"status IN ("In Review", Open)"#).unwrap();
+    assert_eq!(filters.status.as_deref(), Some("In Review,Open"));
+    for query in [
+        r#"labels IN ("A, B", C)"#,
+        "status NOT IN (Open, Closed)",
+        "assignee IN (currentUser(), Bob)",
+    ] {
+        assert!(visual_filters(query).is_none());
+    }
 }

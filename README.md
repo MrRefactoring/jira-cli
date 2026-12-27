@@ -160,6 +160,10 @@ Press Ctrl+F and then F2 to switch between JQL and visual filters. The rows show
 
 In a condition, use Tab or Shift+Tab to switch inputs, Ctrl+U to clear an input and Ctrl+Space for suggestions. Enter accepts a suggestion or applies the condition when the menu is closed. Use JQL syntax for lists and functions, such as `(Bug, Task)` with `IN` or `currentUser()` with `=`.
 
+Press F3 in the value input for `=`, `!=`, `IN` or `NOT IN`. Type to search Jira, move with ↑/↓ and press Tab to toggle a value. Selections persist across searches. Press Enter to apply at least one selection or Esc to keep the draft. Press Enter again to apply it to the filter.
+
+Selecting two statuses changes `status = Open` to `status IN (Open, Closed)`. Removing one changes it back to `=`. Negative conditions switch between `!=` and `NOT IN` the same way. Edit functions such as `membersOf("developers")` and special values such as `EMPTY` directly in JQL.
+
 For example, start with `project = OPS`. Press `a` and add `status = Open`. With the status row selected, press `o` and add `priority = High`. The resulting query is `(project = OPS AND (status = Open OR priority = High))`.
 
 A successful search from a modified visual form remembers simple AND filters for project, status, issue type, priority, label, assignee and unresolved issues when they fit the CLI filter options. Other searches, including free text, OR groups and custom ordering, leave the last saved screen intact.

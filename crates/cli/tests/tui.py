@@ -471,6 +471,31 @@ def exercise(binary, command, deployment, path):
                 special(f2)
                 keys(b"\x13")
                 assert requests[-1] == (path, query), requests
+                def select_values(toggle, expected):
+                    special(b"\x1bOR")
+                    until(master, b"\x1b[?25l")
+                    for key in toggle:
+                        special(key)
+                    keys(b"\r\r")
+                    special(b"\x1b[15~")
+                    assert requests[-1] == ("validate", expected), requests
+
+                keys(b"\x06\x15", True)
+                special(f2)
+                keys(b"astatus\t\t")
+                select_values([b"\t", b"\x1b[B", b"\t"], 'status IN ("In Progress", "In Review")')
+                keys(b"\r\t\t")
+                select_values([b"\t"], 'status = "In Review"')
+                keys(b"\r\t\x15!=\t")
+                select_values([b"\t"], 'status NOT IN ("In Review", "In Progress")')
+                keys(b"\r\t\t")
+                select_values([b"\t"], 'status != "In Review"')
+                keys(b"\r\t\t")
+                special(b"\x1bOR")
+                keys(b"\x1b\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", 'status != "In Review"'), requests
+                keys(b"\x1b")
                 keys(b"\x06\x15status CHANGED", True)
                 output = special(f2, True)
                 assert b"Cannot" in output, output

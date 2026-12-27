@@ -2,6 +2,7 @@ use super::{
     Action, Browser, Mode, clean,
     completion::{Hints, literal},
     issue_actions::edit_value,
+    picker::Picker,
 };
 use jira::jql::parser::{Kind, Node, parse};
 use ratatui::{
@@ -142,6 +143,70 @@ impl Edit {
             cursor,
         }
     }
+
+    fn negative(&self) -> Option<bool> {
+        if self.focus != 2 {
+            return None;
+        }
+        match self.parts[1]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "=" | "IN" => Some(false),
+            "!=" | "NOT IN" => Some(true),
+            _ => None,
+        }
+    }
+
+    fn picker(&self) -> Option<Picker> {
+        self.negative()?;
+        let name = self.parts[0].trim();
+        let value = self.parts[2].trim();
+        let input = format!(
+            "{name} IN {}",
+            if value.is_empty() {
+                "(0)".to_owned()
+            } else if value.starts_with('(') {
+                value.to_owned()
+            } else {
+                format!("({value})")
+            }
+        );
+        let tree = parse(&input);
+        if !tree.diagnostics().is_empty() {
+            return None;
+        }
+        let [condition] = tree.root().children.as_slice() else {
+            return None;
+        };
+        let [field, _, list] = condition.children.as_slice() else {
+            return None;
+        };
+        if condition.kind != Kind::Comparison
+            || list.kind != Kind::List
+            || &input[field.span.clone()] != name
+        {
+            return None;
+        }
+        let mut selected = vec![];
+        if !value.is_empty() {
+            for item in &list.children {
+                if item.kind != Kind::Literal {
+                    return None;
+                }
+                let raw = &input[item.span.clone()];
+                if raw.eq_ignore_ascii_case("empty") || raw.eq_ignore_ascii_case("null") {
+                    return None;
+                }
+                selected.push(raw.to_owned());
+            }
+        }
+        Picker::jql(name.trim_matches(['"', '\'']).to_owned(), selected)
+    }
+
     fn context(&self) -> (String, usize) {
         let mut prefix = if self.parts.len() == 2 {
             "ORDER BY ".into()
@@ -244,6 +309,26 @@ impl Edit {
 }
 
 impl Builder {
+    pub fn pick(&mut self, value: String, count: usize) {
+        let Some(edit) = self.edit.as_mut() else {
+            return;
+        };
+        let Some(negative) = edit.negative() else {
+            return;
+        };
+        let many = count > 1;
+        edit.parts[1] = match (negative, many) {
+            (false, false) => "=",
+            (true, false) => "!=",
+            (false, true) => "IN",
+            (true, true) => "NOT IN",
+        }
+        .into();
+        edit.parts[2] = if many { format!("({value})") } else { value };
+        edit.cursor = edit.parts[2].len();
+        self.error = None;
+    }
+
     fn parse(source: &str) -> Option<Self> {
         let parsed = parse(source);
         if !parsed.diagnostics().is_empty() {
@@ -478,7 +563,11 @@ impl Builder {
                 0,
             );
             (
-                "Ctrl+Space Suggestions · Ctrl+U Clear · Tab Next input",
+                if edit.negative().is_some() {
+                    "F3 Select values · Ctrl+Space Suggest · Ctrl+U Clear · Tab Next"
+                } else {
+                    "Ctrl+Space Suggestions · Ctrl+U Clear · Tab Next input"
+                },
                 " Enter Apply   Esc Cancel",
             )
         } else {
@@ -518,7 +607,14 @@ impl Browser {
         builder.error = None;
         let mut action = Action::Stay;
         if let Some(edit) = &mut builder.edit {
-            if !edit.key(key, &mut self.hints) {
+            if key.code == F(3) && edit.negative().is_some() {
+                self.hints.close();
+                self.picker = edit.picker();
+                if self.picker.is_none() {
+                    builder.error =
+                        Some("Enter a field and literal values. Edit functions directly in JQL.");
+                }
+            } else if !edit.key(key, &mut self.hints) {
                 if key.code == Esc {
                     builder.edit = None
                 } else {
@@ -614,6 +710,29 @@ mod tests {
         b.index = 3;
         b.delete(&mut source);
         assert_eq!(source, "project = OPS AND (labels = ui) ORDER BY key DESC");
+    }
+
+    #[test]
+    fn selects_literals_only() {
+        let mut edit = Edit::new(
+            Change::Add(false),
+            vec![
+                "labels".into(),
+                "IN".into(),
+                r#"('A, B', "Team \"red\"")"#.into(),
+            ],
+        );
+        edit.focus = 2;
+        assert!(edit.picker().is_some());
+        for value in [
+            "membersOf('jira')",
+            "(Open, currentUser())",
+            "(EMPTY)",
+            "(Open) OR project = DEV",
+        ] {
+            edit.parts[2] = value.into();
+            assert!(edit.picker().is_none(), "{value}");
+        }
     }
 
     #[test]
