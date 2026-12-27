@@ -1,4 +1,5 @@
-mod calendar;
+pub(super) mod calendar;
+use super::field_kind::{self, FieldKind};
 use super::{
     Action, Browser, Mode, clean,
     completion::{Hints, literal},
@@ -244,43 +245,26 @@ impl Edit {
         self.parts[0]
             .trim()
             .trim_matches(['"', '\''])
-            .to_ascii_lowercase()
+            .to_lowercase()
     }
 
-    fn date_input(&self) -> bool {
+    fn kind(&self, hints: &Hints) -> FieldKind {
         if self.focus >= 6 {
-            return true;
+            return FieldKind::DateTime;
         }
-        if self.focus != 2 || !matches!(self.parts[1].trim(), "=" | "!=" | "<" | ">" | "<=" | ">=")
-        {
-            return false;
+        if self.focus != 2 {
+            return FieldKind::Manual;
         }
-        let field = self.field();
-        matches!(
-            field.as_str(),
-            "created"
-                | "createddate"
-                | "updated"
-                | "updateddate"
-                | "due"
-                | "duedate"
-                | "resolved"
-                | "resolutiondate"
-                | "lastviewed"
-                | "worklogdate"
-                | "created date"
-                | "updated date"
-                | "due date"
-                | "resolution date"
-        ) || field.starts_with("cf[")
-            || field.starts_with("customfield_")
-            || self.parts[0].trim().starts_with(['"', '\''])
-    }
-
-    fn sprint_input(&self) -> bool {
-        self.selection_operators().is_some()
-            && self.field() == "sprint"
-            && !operator(&self.parts[1]).starts_with("WAS")
+        let kind = hints.fields.resolve(&self.field());
+        match kind {
+            FieldKind::Date | FieldKind::DateTime | FieldKind::Number
+                if matches!(self.parts[1].trim(), "=" | "!=" | "<" | ">" | "<=" | ">=") =>
+            {
+                kind
+            }
+            _ if kind.choices().is_some() && self.selection_operators().is_some() => kind,
+            _ => FieldKind::Manual,
+        }
     }
 
     fn set_value(&mut self, value: String) {
@@ -301,7 +285,7 @@ impl Edit {
         }
     }
 
-    fn picker(&self) -> Option<Picker> {
+    fn picker(&self, hints: &Hints) -> Option<Picker> {
         self.selection_operators()?;
         let name = self.parts[0].trim();
         let value = self.parts[2].trim();
@@ -344,7 +328,15 @@ impl Edit {
                 selected.push(raw.to_owned());
             }
         }
-        Picker::jql(name.trim_matches(['"', '\'']).to_owned(), selected)
+        let id = hints
+            .fields
+            .id(&self.field())
+            .and_then(|id| id.strip_prefix("customfield_"))
+            .map(|n| format!("cf[{n}]"))
+            .unwrap_or_else(|| name.trim_matches(['"', '\'']).into());
+        let mut picker = Picker::jql(id, selected)?;
+        picker.title = self.kind(hints).choices();
+        Some(picker)
     }
 
     fn context(&self) -> (String, usize) {
@@ -778,11 +770,17 @@ impl Builder {
                 ),
                 0,
             );
+            let kind = edit.kind(hints);
             (
-                if edit.date_input() {
+                if matches!(kind, FieldKind::Date | FieldKind::DateTime) {
                     "F4 Date & time · Ctrl+Space Suggest · Ctrl+U Clear · Tab Next"
-                } else if edit.sprint_input() {
+                } else if kind == FieldKind::Sprint && !operator(&edit.parts[1]).starts_with("WAS")
+                {
                     "F4 Open sprints · F3 Select values · Ctrl+Space Suggest · Tab Next"
+                } else if kind == FieldKind::Number {
+                    "PgUp/PgDn ±1 · Ctrl+U Clear · Tab Next"
+                } else if kind.choices().is_some() {
+                    "F4 Find values · F3 Select values · Ctrl+Space Suggest · Tab Next"
                 } else if edit.selection_operators().is_some() {
                     "F3 Select values · Ctrl+Space Suggest · Ctrl+U Clear · Tab Next"
                 } else if inputs.len() > 3 {
@@ -834,17 +832,30 @@ impl Browser {
         if builder.calendar.is_some() {
             builder.calendar_key(key.code, &mut self.draft);
         } else if let Some(edit) = &mut builder.edit {
-            if key.code == F(4) && edit.date_input() {
+            let kind = edit.kind(&self.hints);
+            if kind == FieldKind::Number && matches!(key.code, PageUp | PageDown) {
+                self.hints.close();
+                if let Some(value) = field_kind::step(&edit.parts[2], key.code == PageUp) {
+                    edit.set_value(value)
+                } else {
+                    builder.error = Some("Enter a decimal number to step by one.")
+                }
+            } else if key.code == F(4) && matches!(kind, FieldKind::Date | FieldKind::DateTime) {
                 self.hints.close();
                 let periods = edit.focus >= 9 || (edit.focus == 2 && edit.parts[1].trim() == "=");
                 builder.calendar = Some(Calendar::new(&edit.parts[edit.focus], periods));
-            } else if key.code == F(4) && edit.sprint_input() {
+            } else if key.code == F(4)
+                && kind == FieldKind::Sprint
+                && !operator(&edit.parts[1]).starts_with("WAS")
+            {
                 self.hints.close();
                 edit.parts[1] = edit.selection_operators().unwrap().1.into();
                 edit.set_value("openSprints()".into());
-            } else if key.code == F(3) && edit.selection_operators().is_some() {
+            } else if (key.code == F(3) && edit.selection_operators().is_some())
+                || (key.code == F(4) && kind.choices().is_some())
+            {
                 self.hints.close();
-                self.picker = edit.picker();
+                self.picker = edit.picker(&self.hints);
                 if self.picker.is_none() {
                     builder.error =
                         Some("Enter a field and literal values. Edit functions directly in JQL.");
@@ -958,7 +969,7 @@ mod tests {
             ],
         );
         edit.focus = 2;
-        assert!(edit.picker().is_some());
+        assert!(edit.picker(&Hints::default()).is_some());
         for value in [
             "membersOf('jira')",
             "(Open, currentUser())",
@@ -966,7 +977,7 @@ mod tests {
             "(Open) OR project = DEV",
         ] {
             edit.parts[2] = value.into();
-            assert!(edit.picker().is_none(), "{value}");
+            assert!(edit.picker(&Hints::default()).is_none(), "{value}");
         }
     }
 

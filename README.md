@@ -84,6 +84,8 @@ Set `autosave = false` under `[tui]` to disable draft storage and recovery. This
 
 Press Ctrl+Space in a choice field during creation, **Edit fields** or a transition. Type to filter, use ↑/↓ to highlight a result and press Enter to choose it. For multiple values, press Tab to toggle each result, then Enter to apply the selection to the draft. Esc closes the picker and keeps the previous value. Ctrl+S submits the form.
 
+For creation, **Edit fields** and transitions, the form uses the schema and allowed values for that operation. Page Up and Page Down add or subtract one from a number. F4 opens a calendar for a date or date-time field. The form uses the computer's time zone for date-times and shows the UTC offset before you apply the value. If a local time is skipped or occurs twice, choose another time or type a timestamp with an explicit offset. Relative JQL presets apply only to searches.
+
 Choose a project before searching for its issue types. The picker uses Jira's allowed values for priorities, components, versions and custom choices. It can also search users and load project or board data when Jira omits the list. Outside a board, sprint suggestions depend on Jira's JQL autocomplete. If a result is missing, enter its ID directly. Separate multiple IDs with commas. Use account IDs on Cloud and usernames on Data Center.
 
 ### Issue actions
@@ -93,7 +95,7 @@ Select an issue on a board, in a list or in the backlog. Press `a` or right-clic
 | Command | Behavior |
 | --- | --- |
 | View issue | Show the loaded fields in the details view. |
-| Edit fields | Change editable choice fields. The CLI checks for conflicts and sends only changed fields. |
+| Edit fields | Change choices, numbers, dates and date-times. The CLI checks for conflicts and sends only changed fields. |
 | Edit issue | Edit the summary and Markdown description. Use Tab to switch fields. |
 | Move / transition | Choose a destination column or, without board columns, a workflow transition. |
 | Assign issue | Search eligible users, enter an identifier, press F2 to assign to yourself or F3 to unassign. |
@@ -123,7 +125,7 @@ For a specific target, choose **Move before** or **Move after** from the issue m
 
 Drag a Kanban card with the left mouse button. Green arrows mark available columns and × marks unavailable ones. Hold the pointer at either edge of the board to scroll horizontally. Drop on an available column to review the transition. Esc cancels the drag. Dropping a card never submits a change by itself.
 
-On a Kanban board, select a card and press `m` to see destinations or Shift+←/→ to target the adjacent column. Unavailable columns are dimmed. If several transitions lead to a column, select one by name and ID. Press Enter to review it. A single adjacent transition opens directly for review. Fill in required text, number or option ID fields and use Tab to cycle through them. Press Ctrl+S to submit or Esc to cancel. Use Jira for unsupported fields. The CLI checks the issue status and transition again before submitting and refreshes the board on success.
+On a Kanban board, select a card and press `m` to see destinations or Shift+←/→ to target the adjacent column. Unavailable columns are dimmed. If several transitions lead to a column, select one by name and ID. Press Enter to review it. A single adjacent transition opens directly for review. Fill in required text, numeric, date or choice fields and use Tab to cycle through them. Press Ctrl+S to submit or Esc to cancel. Use Jira for unsupported fields. The CLI checks the issue status and transition again before submitting and refreshes the board on success.
 
 ### Sprint actions
 
@@ -174,9 +176,22 @@ In the Operator input, press Ctrl+U and enter `WAS`, `WAS NOT`, `WAS IN`, `WAS N
 
 If you switch operators, clear any incompatible inputs before applying. Press Enter to apply the condition and F5 to validate it with Jira. See the [Cloud](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) and [Data Center](https://confluence.atlassian.com/jirasoftwareserver/advanced-searching-operators-reference-939938745.html) operator references for supported fields.
 
+#### Choose a custom field editor
+
+The visual builder loads the field catalog from Jira and keeps it in memory for the session. Use a unique field name or a JQL identifier such as `cf[10234]`. If two fields have the same name, use the identifier. When Jira cannot supply a schema or the field type is unknown, enter the value manually.
+
+| Field type | Value input |
+| --- | --- |
+| Date or date-time | F4 opens the calendar. |
+| Number or integer | Page Up and Page Down change the value by one. You can also type a decimal. |
+| User, option, version, component or project | F4 opens a search for that field. Tab toggles results. Enter applies the selection. |
+| Sprint | F3 searches sprint values. F4 inserts `openSprints()`. |
+
+Search results depend on Jira's autocomplete for that field. Press Esc to return to manual input. F5 validates the query with Jira.
+
 #### Pick a date, time or relative period
 
-Press F4 in Value for a date comparison such as `created >=`, or in AFTER, BEFORE, ON or either DURING input. For custom dates, use a field ID such as `cf[10234]` or a quoted name. The picker also opens for custom fields of other types. Use F5 to check the query with Jira.
+Press F4 in Value for a date comparison such as `created >=`, or in AFTER, BEFORE, ON or either DURING input. For custom dates, use a field ID such as `cf[10234]` or a unique name.
 
 | Key | Action |
 | --- | --- |

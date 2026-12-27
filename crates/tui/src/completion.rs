@@ -21,6 +21,7 @@ pub struct Values {
 pub enum Lookup {
     Choices(super::Source, String),
     Assignees { key: String, query: String },
+    Fields,
     Catalog,
     Values(Values),
 }
@@ -98,12 +99,15 @@ pub struct Catalog {
 }
 
 pub enum Response {
+    Fields(Vec<jira_rs_cli_core::fields::Field>),
     Catalog(Catalog),
     Values(Vec<Suggestion>),
 }
 
 #[derive(Default)]
 pub(super) struct Hints {
+    pub(super) fields: super::field_kind::Fields,
+    pub(super) fields_loaded: bool,
     catalog: Option<Catalog>,
     cache: VecDeque<(Values, Vec<Suggestion>)>,
     context: Option<Context>,
@@ -204,6 +208,12 @@ impl Hints {
     pub fn receive(&mut self, request: Lookup, response: Option<Response>) {
         match request {
             Lookup::Assignees { .. } | Lookup::Choices(..) => return,
+            Lookup::Fields => {
+                self.fields_loaded = true;
+                if let Some(Response::Fields(fields)) = response {
+                    self.fields = super::field_kind::Fields::new(fields)
+                }
+            }
             Lookup::Catalog => {
                 self.catalog = Some(match response {
                     Some(Response::Catalog(c)) => c,

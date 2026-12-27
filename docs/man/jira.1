@@ -201,7 +201,7 @@ Enter restores a draft and Delete twice discards it.
 A successful submission removes the draft.
 If a submission outcome is unknown, check Jira before discarding the draft.
 Set autosave = false under [tui] to disable draft storage and recovery.
-Choose Edit fields for editable choice fields.
+Choose Edit fields for choices, numbers, dates and date-times.
 The CLI merges independent Markdown line changes in the description.
 If changes overlap, compare the original, local and Jira values.
 For each conflicting field, press l to keep local or j to accept Jira.
@@ -212,6 +212,9 @@ Type to filter and use the arrow keys to select a result.
 For multiple values, press Tab to toggle each result.
 Enter applies the selection to the form and Esc cancels the selection.
 You can also enter IDs directly, separated by commas for multiple values.
+In a form, Page Up and Page Down adjust a number by one.
+F4 opens the calendar for date fields.
+Date-times use the computer's time zone and include the UTC offset.
 In Assign issue, type two characters to search eligible users.
 Press Enter or Tab to choose a result, or enter an account ID or DC username.
 F2 selects yourself and F3 selects unassignment.
@@ -275,6 +278,11 @@ CHANGED uses optional FROM and TO inputs instead of a main value.
 F3 also switches between the single and list forms of WAS and WAS NOT.
 Use Ctrl+U to clear incompatible inputs after changing operators.
 Repeated history predicates stay in JQL mode.
+The visual builder keeps Jira field metadata in memory for the session.
+Use a field ID such as cf[10234] when names match multiple fields.
+Enter values manually if the schema is unavailable.
+Page Up and Page Down adjust numeric values by one.
+F4 searches users, options, versions, components and projects.
 Press F4 in a date comparison or history date input.
 Use d for dates, t for time and p for relative presets.
 Arrows change the selection.

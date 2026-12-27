@@ -1,6 +1,6 @@
 use super::{Cli, Profile, card_moves, text, valid_identifier, web};
 use jira_rs_cli_tui::{
-    Conflict, CreateField, CreatePage, CreateReply, choice_id, choice_value, multiple, selectable,
+    Conflict, CreateField, CreatePage, CreateReply, choice_id, multiple, selectable,
 };
 use jira_rs_cli_tui::{IssueAction::*, IssueForm, IssueReply, IssueRequest};
 use serde_json::{Value, json};
@@ -123,7 +123,7 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
                 .map(|(k, _)| k.as_str())
                 .collect::<Vec<_>>();
             if keys.is_empty() {
-                return Err("No editable choice fields.");
+                return Err("No editable fields.");
             }
             keys
         }
@@ -173,19 +173,14 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
                         name: m["name"].as_str().unwrap_or(id).into(),
                         meta: m.clone(),
                         required: m["required"] == true,
-                        hint: if multiple(m) {
-                            "Comma-separated IDs"
-                        } else {
-                            "Enter ID"
-                        }
-                        .into(),
+                        hint: super::create_form::hint(id, m),
                         value: initial.clone(),
                         initial,
                         ..Default::default()
                     });
                 }
                 if fields.is_empty() {
-                    return Err("No readable choice fields.");
+                    return Err("No readable fields.");
                 }
                 let original = Value::Object(
                     fields
@@ -273,8 +268,8 @@ pub(super) async fn run(cli: &Cli, p: &Profile, request: IssueRequest) -> Result
                         }
                         if multiple(m) { json!([]) } else { Value::Null }
                     } else {
-                        choice_value(&f.key, m, &f.value, dc)
-                            .ok_or("Invalid selection. Check available choices.")?
+                        super::create_form::value(f, m, dc)
+                            .ok_or("Invalid field value. Check the format and available choices.")?
                     };
                     if super::create_form::sprint_field(m)
                         && !next.is_null()
@@ -446,7 +441,11 @@ fn editable(id: &str, m: &Value) -> bool {
             id,
             "project" | "issuetype" | "status" | "resolution" | "parent"
         )
-        && selectable(id, m)
+        && (selectable(id, m)
+            || matches!(
+                m["schema"]["type"].as_str(),
+                Some("number" | "integer" | "date" | "datetime")
+            ))
         && m["operations"]
             .as_array()
             .is_none_or(|ops| ops.iter().any(|op| op == "set"))
@@ -455,6 +454,9 @@ fn editable(id: &str, m: &Value) -> bool {
 fn initial(raw: &Value, m: &Value, dc: bool) -> Option<String> {
     if raw.is_null() {
         return Some(String::new());
+    }
+    if raw.is_number() && matches!(m["schema"]["type"].as_str(), Some("number" | "integer")) {
+        return Some(raw.to_string());
     }
     if let Some(items) = raw.as_array() {
         if !multiple(m) {

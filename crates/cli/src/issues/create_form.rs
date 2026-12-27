@@ -119,7 +119,7 @@ fn required(field: &Value) -> bool {
     field["required"] == true && field["hasDefaultValue"] != true && field["defaultValue"].is_null()
 }
 
-fn hint(id: &str, field: &Value) -> String {
+pub(super) fn hint(id: &str, field: &Value) -> String {
     if sprint_field(field) {
         return "Sprint ID. Clear to omit.".into();
     }
@@ -329,7 +329,7 @@ async fn prepare(cli: &Cli, p: &Profile, setup: CreatePage) -> Result<CreatePage
     })
 }
 
-fn value(input: &CreateField, field: &Value, dc: bool) -> Option<Value> {
+pub(super) fn value(input: &CreateField, field: &Value, dc: bool) -> Option<Value> {
     let id = input.key.as_str();
     let raw = input.value.trim();
     if id == "summary" {

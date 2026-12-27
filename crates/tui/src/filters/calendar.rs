@@ -31,7 +31,7 @@ const BOUNDS: &[(&str, &str)] = &[
     ("End of year", "endOfYear()"),
 ];
 
-pub(super) enum Choice {
+pub(crate) enum Choice {
     Value(String),
     Period(&'static str, &'static str),
 }
@@ -43,7 +43,8 @@ enum Focus {
     Presets,
 }
 
-pub(super) struct Calendar {
+pub(crate) struct Calendar {
+    form: Option<bool>,
     day: Date,
     clock: Option<Time>,
     focus: Focus,
@@ -63,6 +64,7 @@ impl Calendar {
             .unwrap_or_else(|| Zoned::now().date());
         let index = BOUNDS.iter().position(|(_, v)| v.trim_matches('"') == raw);
         Self {
+            form: None,
             day,
             clock: time.parse().ok(),
             focus: if index.is_some() {
@@ -73,6 +75,35 @@ impl Calendar {
             index: index.map_or(0, |i| i + if periods { PERIODS.len() } else { 0 }),
             periods,
         }
+    }
+
+    pub fn form(raw: &str, datetime: bool) -> Self {
+        let mut picker = Self::new(raw, false);
+        picker.form = Some(datetime);
+        picker.focus = Focus::Day;
+        if datetime {
+            if let Ok(timestamp) = raw.trim().parse::<jiff::Timestamp>() {
+                let local = timestamp.to_zoned(jiff::tz::TimeZone::system());
+                picker.day = local.date();
+                picker.clock = Some(local.time());
+            }
+            picker.clock.get_or_insert(Time::MIN);
+        } else {
+            picker.clock = None
+        }
+        picker
+    }
+
+    fn form_value(&self) -> Option<String> {
+        if self.form == Some(false) {
+            return Some(self.day.to_string());
+        }
+        let local = self.day.to_datetime(self.clock?);
+        let zoned = jiff::tz::TimeZone::system()
+            .to_ambiguous_zoned(local)
+            .unambiguous()
+            .ok()?;
+        Some(zoned.strftime("%Y-%m-%dT%H:%M:%S.%3f%z").to_string())
     }
 
     fn presets(&self) -> impl Iterator<Item = (&'static str, Choice)> {
@@ -105,6 +136,18 @@ impl Calendar {
     pub fn key(&mut self, code: KeyCode) -> Option<Choice> {
         use Focus::*;
         use KeyCode::*;
+        if let Some(datetime) = self.form {
+            match code {
+                Enter => return self.form_value().map(Choice::Value),
+                Char('p' | ' ') => return None,
+                Tab | BackTab | Char('t') if !datetime => return None,
+                Tab | BackTab => {
+                    self.focus = if self.focus == Day { Clock } else { Day };
+                    return None;
+                }
+                _ => {}
+            }
+        }
         match code {
             Enter => return Some(self.choice()),
             Tab | BackTab => {
@@ -172,7 +215,11 @@ impl Calendar {
         let w = area.width.min(62);
         let h = area.height.min(16);
         let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-        let block = Block::bordered().title(" Date & time · Jira time zone ");
+        let block = Block::bordered().title(match self.form {
+            Some(true) => " Date & time · Computer time zone ",
+            Some(false) => " Date ",
+            None => " Date & time · Jira time zone ",
+        });
         let [main, preview, help] = Layout::vertical([
             Constraint::Fill(1),
             Constraint::Length(1),
@@ -214,11 +261,31 @@ impl Calendar {
             || " Time off".to_owned(),
             |t| format!(" Time {:02}:{:02}", t.hour(), t.minute()),
         );
-        lines.push(if self.focus == Focus::Clock {
-            Line::from(time).reversed()
-        } else {
-            Line::from(time)
-        });
+        if self.form != Some(false) {
+            lines.push(if self.focus == Focus::Clock {
+                Line::from(time).reversed()
+            } else {
+                Line::from(time)
+            });
+        }
+        if let Some(datetime) = self.form {
+            frame.render_widget(Paragraph::new(lines), main);
+            let value = self
+                .form_value()
+                .unwrap_or_else(|| "Ambiguous or skipped local time. Choose another time.".into());
+            frame.render_widget(Paragraph::new(value).cyan(), preview);
+            let keys = if self.focus == Focus::Clock {
+                "←/→ Hour · ↑/↓ Minute"
+            } else {
+                "Arrows Day · PgUp/PgDn Month"
+            };
+            let switch = if datetime { "Tab Date/time · " } else { "" };
+            frame.render_widget(
+                Paragraph::new(format!("{keys}\n{switch}Enter Apply · Esc Cancel")),
+                help,
+            );
+            return;
+        }
         let list = List::new(self.presets().map(|(name, _)| name))
             .highlight_style(Style::new().black().on_cyan())
             .highlight_symbol("› ");
@@ -257,6 +324,21 @@ impl Calendar {
 mod tests {
     use super::*;
     use KeyCode::*;
+
+    #[test]
+    fn form_dates_have_no_jql_quotes_or_relative_presets() {
+        let mut date = Calendar::form("2024-02-28", false);
+        for key in [Char('p'), Char('t'), Right] {
+            date.key(key);
+        }
+        assert_eq!(date.form_value().as_deref(), Some("2024-02-29"));
+        let iso = "2026-03-05T05:30:00.000+0300";
+        let time = Calendar::form(iso, true).form_value().unwrap();
+        assert_eq!(
+            time.parse::<jiff::Timestamp>().unwrap(),
+            iso.parse::<jiff::Timestamp>().unwrap()
+        );
+    }
 
     #[test]
     fn moves_across_months_and_preserves_or_clears_time() {

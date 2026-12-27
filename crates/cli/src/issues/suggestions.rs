@@ -63,6 +63,9 @@ pub(super) async fn lookup(profile: &Profile, request: Lookup) -> Result<Respons
                     .collect(),
             )
         }
+        Lookup::Fields => {
+            Response::Fields(jira_rs_cli_core::fields::list(profile, false, true, None).await?)
+        }
         Lookup::Catalog if dc => {
             let data = jira::server::ServerClient::new(client)
                 .jql()
@@ -162,8 +165,10 @@ async fn choices(p: &Profile, source: Source, q: String) -> Result<Vec<Suggestio
     let cloud = jira::cloud::CloudClient::new(client);
     let mut key = "id";
     let rows = match source {
-        Source::Projects => {
-            key = "key";
+        Source::Projects | Source::ProjectIds => {
+            if matches!(source, Source::Projects) {
+                key = "key";
+            }
             if dc {
                 if q.is_empty() {
                     server.projects().search_projects().send_raw().await?

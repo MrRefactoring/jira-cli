@@ -158,6 +158,16 @@ impl Dialog {
             preview: &mut self.preview,
         })
     }
+    pub fn typed_input(&self) -> Option<(super::field_kind::FieldKind, &str)> {
+        let f = self.page.fields.get(self.index)?;
+        (!self.blocked && !super::selectable(&f.key, &f.meta)).then(|| {
+            (
+                super::field_kind::FieldKind::schema(&f.meta["schema"]),
+                f.value.as_str(),
+            )
+        })
+    }
+
     pub fn picker(&self, board: Option<i64>, dc: bool) -> Option<super::picker::Picker> {
         if self.blocked {
             return None;
@@ -298,6 +308,8 @@ impl Dialog {
                     || matches!(field.key.as_str(), "project" | "kind")
                 {
                     format!("Ctrl+Space Find · {}", clean(&field.hint))
+                } else if let Some(hint) = self.typed_input().and_then(|(kind, _)| kind.hint()) {
+                    format!("{hint} · {}", clean(&field.hint))
                 } else {
                     clean(&field.hint)
                 },

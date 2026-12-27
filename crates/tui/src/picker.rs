@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Projects,
+    ProjectIds,
     Types(String),
     Users,
     Assignees(String),
@@ -20,11 +21,11 @@ pub enum Source {
 }
 
 fn user(meta: &Value) -> bool {
-    meta["schema"]["type"] == "user" || meta["schema"]["items"] == "user"
+    super::field_kind::FieldKind::schema(&meta["schema"]) == super::field_kind::FieldKind::User
 }
 
 fn sprint(meta: &Value) -> bool {
-    meta["schema"]["custom"] == "com.pyxis.greenhopper.jira:gh-sprint"
+    super::field_kind::FieldKind::schema(&meta["schema"]) == super::field_kind::FieldKind::Sprint
 }
 
 fn allowed(meta: &Value) -> Option<&Vec<Value>> {
@@ -56,16 +57,20 @@ pub fn selectable(id: &str, m: &Value) -> bool {
 }
 
 fn source(id: &str, m: &Value, project: &str, board: Option<i64>) -> Option<Source> {
-    let s = &m["schema"];
+    use super::field_kind::FieldKind;
     Some(match id {
         "assignee" => Source::Assignees(project.into()),
         "priority" => Source::Priorities,
-        _ if sprint(m) => Source::Sprints(board),
-        _ if user(m) => Source::Users,
         "components" => Source::Components(project.into()),
         "versions" | "fixVersions" => Source::Versions(project.into()),
-        _ if s["items"] == "version" || s["type"] == "version" => Source::Versions(project.into()),
-        _ => return None,
+        _ => match FieldKind::schema(&m["schema"]) {
+            FieldKind::Sprint => Source::Sprints(board),
+            FieldKind::User => Source::Users,
+            FieldKind::Project => Source::ProjectIds,
+            FieldKind::Component => Source::Components(project.into()),
+            FieldKind::Version => Source::Versions(project.into()),
+            _ => return None,
+        },
     })
 }
 
@@ -128,6 +133,7 @@ pub fn choice_value(id: &str, m: &Value, raw: &str, dc: bool) -> Option<Value> {
 
 #[derive(Default)]
 pub(super) struct Picker {
+    pub(super) title: Option<&'static str>,
     jql: Option<String>,
     remote: Option<Source>,
     items: Vec<Suggestion>,
@@ -252,7 +258,11 @@ impl Picker {
             || matches!(
                 self.remote,
                 Some(
-                    Source::Projects | Source::Users | Source::Assignees(_) | Source::Sprints(None)
+                    Source::Projects
+                        | Source::ProjectIds
+                        | Source::Users
+                        | Source::Assignees(_)
+                        | Source::Sprints(None)
                 )
             )
     }
@@ -374,7 +384,9 @@ impl Picker {
         let w = area.width.min(72);
         let h = area.height.min(15);
         let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-        let block = Block::bordered().title(if self.jql.is_some() {
+        let block = Block::bordered().title(if let Some(title) = self.title {
+            title
+        } else if self.jql.is_some() {
             " Filter values "
         } else {
             " Find value "
@@ -438,6 +450,59 @@ impl Picker {
 }
 
 impl Browser {
+    pub(super) fn typed_key(&mut self, code: KeyCode) -> bool {
+        use super::{
+            field_kind::{FieldKind, step},
+            filters::calendar::{Calendar, Choice},
+        };
+        use KeyCode::*;
+        if self.picker.is_some() {
+            return false;
+        }
+        let value = if let Some(calendar) = &mut self.form_calendar {
+            if code == Esc {
+                self.form_calendar = None;
+                return true;
+            }
+            let Some(Choice::Value(v)) = calendar.key(code) else {
+                return true;
+            };
+            self.form_calendar = None;
+            v
+        } else {
+            if !matches!(code, F(4) | PageUp | PageDown) {
+                return false;
+            }
+            let Some((kind, input)) = self
+                .create
+                .as_ref()
+                .and_then(|f| f.typed_input())
+                .or_else(|| self.moves.as_ref().and_then(|f| f.typed_input()))
+            else {
+                return false;
+            };
+            match (kind, code) {
+                (FieldKind::Date | FieldKind::DateTime, F(4)) => {
+                    self.form_calendar = Some(Calendar::form(input, kind == FieldKind::DateTime));
+                    return true;
+                }
+                (FieldKind::Number, PageUp | PageDown) => {
+                    let Some(v) = step(input, code == PageUp) else {
+                        return true;
+                    };
+                    v
+                }
+                _ => return false,
+            }
+        };
+        if let Some(form) = &mut self.create {
+            form.pick(value)
+        } else if let Some(form) = &mut self.moves {
+            form.pick(value)
+        }
+        true
+    }
+
     pub(super) fn pick_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
         if let Some(picker) = &mut self.picker {

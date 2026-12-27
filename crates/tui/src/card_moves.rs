@@ -35,13 +35,19 @@ impl Field {
             return super::choice_value(&self.id, &self.schema, input, dc);
         }
         match self.schema["schema"]["type"].as_str()? {
-            "string" => Some(Value::String(self.input.clone())),
+            "string" | "date" | "datetime" => Some(Value::String(self.input.clone())),
+            "integer" => input.parse::<i64>().ok().map(Value::from),
             "number" => input.parse::<serde_json::Number>().ok().map(Value::Number),
             _ => None,
         }
     }
 
     fn hint(&self) -> String {
+        if !super::selectable(&self.id, &self.schema)
+            && let Some(hint) = super::field_kind::FieldKind::schema(&self.schema["schema"]).hint()
+        {
+            return hint.into();
+        }
         if super::selectable(&self.id, &self.schema)
             && self.schema["allowedValues"]
                 .as_array()
@@ -241,6 +247,16 @@ impl Dialog {
             }
         }
         self.review = true;
+    }
+
+    pub fn typed_input(&self) -> Option<(super::field_kind::FieldKind, &str)> {
+        let f = self.fields.get(self.focus)?;
+        (self.review && self.blocked.is_none() && !super::selectable(&f.id, &f.schema)).then(|| {
+            (
+                super::field_kind::FieldKind::schema(&f.schema["schema"]),
+                f.input.as_str(),
+            )
+        })
     }
 
     pub fn picker(&self, board: Option<i64>, dc: bool) -> Option<super::picker::Picker> {

@@ -113,6 +113,13 @@ class Jira(BaseHTTPRequestHandler):
                 {"fieldId": "priority", "name": "Priority", "required": True, "hasDefaultValue": True},
             ]
             return self.reply({"fields" if cloud else "values": fields[offset:offset+4], "startAt": offset, "total": len(fields)})
+        if url.path in ("/rest/api/3/field", "/rest/api/2/field"):
+            catalogs.append(url.path)
+            return self.reply([
+                {"id": "customfield_10", "name": "Points", "custom": True, "schema": {"type": "number"}},
+                {"id": "customfield_11", "name": "Deadline", "custom": True, "schema": {"type": "date"}},
+                {"id": "customfield_10234", "name": "Team lead", "custom": True, "schema": {"type": "user"}},
+            ])
         if url.path.endswith("/jql/autocompletedata"):
             completions.append((url.path, url.query))
             fields = [{"value": field, "displayName": field, "operators": ["=", "in"], "types": []}
@@ -179,6 +186,12 @@ class Jira(BaseHTTPRequestHandler):
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"sprint": server.membership}})
         if url.path.endswith("/issue/DEV-1/editmeta"):
             requests.append((url.path, None))
+            if getattr(server, "typed", False):
+                return self.reply({"fields": {
+                    "customfield_10": {"name": "Points", "schema": {"type": "number"}},
+                    "customfield_11": {"name": "Deadline", "schema": {"type": "date"}},
+                    "customfield_13": {"name": "Budget", "schema": {"type": "integer"}},
+                }})
             return self.reply({"fields": {
                 "components": {"name": "Components", "schema": {"type": "array", "items": "component"},
                                "operations": ["set"], "allowedValues": [{"id": "41", "name": "API"},
@@ -202,6 +215,7 @@ class Jira(BaseHTTPRequestHandler):
             requests.append((url.path, None))
             return self.reply({"id": "1", "key": "DEV-1", "fields": {"status": {"id": server.source},
                                "components": [{"id": server.component}], "reporter": None,
+                               "customfield_10": 3.25, "customfield_11": "2024-02-28", "customfield_13": 42,
                                "customfield_12": None, "fixVersions": [], "priority": None,
                                "summary": server.summary, "assignee": server.assignee, "description": getattr(server, "description", None)}})
         if url.path.endswith("/board/7/configuration"):
@@ -359,6 +373,7 @@ def exercise(binary, command, deployment, path):
                TERM="xterm-256color")
     requests.clear()
     completions.clear()
+    catalogs.clear()
     slow_started.clear()
     release_slow.clear()
     master, slave = pty.openpty()
@@ -447,6 +462,8 @@ def exercise(binary, command, deployment, path):
                 keys(b"\x06", True)
                 output = special(f2)
                 assert b"Visual" in output, output
+                until(master, b"\x1b[?25l")
+                assert catalogs == [base.split("/jql")[0] + "/field"], catalogs
                 requests.clear()
                 keys(b"aproject\t\tDEV\r")
                 assert not requests
@@ -541,6 +558,32 @@ def exercise(binary, command, deployment, path):
                 keys(b"\r")
                 special(b"\x1b[15~")
                 assert requests[-1] == ("validate", "sprint IN openSprints()"), requests
+                special(f2, True)
+                keys(b"\x15", True)
+                special(f2)
+                keys(b"acf[10]\t\t-0.25")
+                special(b"\x1b[5~")
+                keys(b"\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", "cf[10] = 0.75"), requests
+                keys(b'a"Deadline"\t\t2024-02-28')
+                special(f4)
+                special(b"\x1b[C")
+                keys(b"\r\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", '(cf[10] = 0.75 AND "Deadline" = "2024-02-29")'), requests
+                special(f2, True)
+                keys(b"\x15", True)
+                special(f2)
+                keys(b'a"Team lead"\t\t')
+                output = special(f4)
+                assert b"Users" in output, output
+                until(master, b"\x1b[?25l")
+                assert completions[-1][1]["fieldName"] == ["cf[10234]"], completions
+                keys(b"\t\r\r")
+                special(b"\x1b[15~")
+                assert requests[-1] == ("validate", '"Team lead" = "acct:123"'), requests
+                assert len(catalogs) == 1, catalogs
                 special(f2, True)
                 keys(b"\x15status CHANGED BY Alice BY Bob", True)
                 output = special(f2, True)
@@ -904,6 +947,20 @@ esac
                         "fixVersions": [{"id": "91"}], "priority": {"id": "4"},
                         "reporter": {"accountId" if deployment == "cloud" else "name": "alex-id"}}})], (writes, requests, output)
                     writes.clear()
+                    server.typed = True
+                    palette(b"edit fields")
+                    move_key(b"\x1b[5~")
+                    move_key(b"\t")
+                    output = move_key(b"\x1bOS")
+                    assert b"2024-02" in output, output
+                    move_key(b"\x1b[C")
+                    move_key(b"\r")
+                    assert not writes
+                    move_key(b"\x13")
+                    assert writes == [(endpoint.removesuffix("/transitions"), {"fields": {
+                        "customfield_10": 4.25, "customfield_11": "2024-02-29"}})], writes
+                    server.typed = False
+                    writes.clear()
                     palette(b"edit")
                     move_key(b"!")
                     server.summary = "Changed"
@@ -1126,7 +1183,8 @@ esac
                     assert b"Points" in output, output
                     move_key(b"\x13")
                     assert not writes and not requests
-                    move_key(b"5")
+                    move_key(b"4")
+                    move_key(b"\x1b[5~")
                     move_key(b"\t")
                     move_key(b"\x00")
                     move_key(b"p")
@@ -1244,7 +1302,10 @@ esac
                 assert b"Points" in output and b"Priority" not in output and requests[-1][1] == "startAt=4", output
                 output = command(b"Demo\x13")
                 assert b"Points" in output and not writes
-                command(b"5\t\x00wes\r\t# Title")
+                command(b"6")
+                os.write(master, b"\x1b[6~")
+                until(master, b"\x1b[?25l")
+                command(b"\t\x00wes\r\t# Title")
                 os.write(master, b"\x1bOS")
                 output = until(master, b"\x1b[?25l")
                 assert b"Title" in output and not writes, output
@@ -1553,6 +1614,7 @@ def drafts(binary, deployment, root):
 writes = []
 requests = []
 completions = []
+catalogs = []
 slow_started = threading.Event()
 release_slow = threading.Event()
 with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Jira) as server:

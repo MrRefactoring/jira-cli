@@ -5,6 +5,7 @@ mod conflicts;
 mod create;
 pub use conflicts::Conflict;
 mod drafts;
+mod field_kind;
 mod filters;
 mod markdown;
 mod picker;
@@ -76,6 +77,7 @@ struct Browser {
     panels: Vec<drag::Panel>,
     drag: Option<drag::Drag>,
     project: Option<String>,
+    form_calendar: Option<filters::calendar::Calendar>,
     picker: Option<picker::Picker>,
     create: Option<create::Dialog>,
     created: Option<String>,
@@ -127,6 +129,7 @@ impl Browser {
             panels: vec![],
             drag: None,
             project: None,
+            form_calendar: None,
             picker: None,
             create: None,
             created: None,
@@ -537,6 +540,9 @@ impl Browser {
         if let Some(p) = &self.picker {
             p.draw(frame)
         }
+        if let Some(calendar) = &self.form_calendar {
+            calendar.draw(frame)
+        }
         self.drafts.draw(frame);
         if let Some(dialog) = &mut self.conflicts {
             dialog.draw(frame)
@@ -632,7 +638,7 @@ impl Browser {
         {
             return action;
         }
-        if self.pick_key(key) {
+        if self.typed_key(key.code) || self.pick_key(key) {
             return Action::Stay;
         }
         if let Some(dialog) = &mut self.create {
@@ -928,7 +934,10 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
         } else {
             match &browser.issue_menu {
                 Some(menu) => menu.lookup(),
-                None => browser.hints.request(),
+                None => browser.hints.request().or_else(|| {
+                    (browser.builder.is_some() && !browser.hints.fields_loaded)
+                        .then_some((Lookup::Fields, Duration::ZERO))
+                }),
             }
         };
         if let Some((key, delay)) = request {
@@ -991,6 +1000,7 @@ pub async fn browse<F: Future<Output = Result<Response>>>(
                     browser.drag = None;
                     Action::Stay
                 }
+                Event::Mouse(_) if browser.form_calendar.is_some() => continue,
                 Event::Mouse(_) if browser.builder.is_some() => continue,
                 Event::Mouse(_) if browser.conflicts.is_some() || browser.drafts.open() => continue,
                 Event::Mouse(_) if browser.picker.is_some() => continue,
