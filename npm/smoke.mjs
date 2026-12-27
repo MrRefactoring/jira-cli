@@ -23,6 +23,10 @@ try {
   execFileSync(process.execPath, ['stage.mjs', target, source, native]);
   const pack = dir => npm('pack', dir, '--silent', '--ignore-scripts').trim();
   npm('install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', pack(process.cwd()), pack(native));
+  const license = await readFile(new URL('../LICENSE', import.meta.url), 'utf8');
+  for (const pkg of [manifest.name, `@jira.js/cli-${target}`]) {
+    assert.equal(await readFile(join(work, 'node_modules', pkg, 'LICENSE'), 'utf8'), license);
+  }
   const launcher = join(work, 'node_modules', manifest.name, manifest.bin.jira);
   const run = (...args) => execFileSync(process.execPath, [launcher, ...args], { encoding: 'utf8' });
   assert.equal(JSON.parse(run('version')).version, manifest.version);

@@ -11,7 +11,9 @@ Milestones are acceptance gates. Version numbers follow tested functionality.
 
 ## Implementation progress
 
-The 0.1.0 branch includes Git issue context, local branch creation and checkout, optional transitions, streaming attachments, local Markdown images and resumable JQL move plans for Cloud. Expand bulk recovery to other mutations and verify the supported workflows against real test sites. The optional TUI supports read-only issue browsing and search. Editing, board and sprint views, draft recovery and distribution checks remain open. Stabilize the 1.0 contract after these checks.
+The 0.1.0 candidate includes Git branch workflows, streaming attachments, Markdown images and resumable JQL move plans for Cloud. The optional TUI supports issue creation and editing, board and sprint views, draft recovery, visual JQL editing and saved Jira filters.
+
+Before release, switch the SDK dependency to the published version with `jql-parser`. Check the lockfile in a clean checkout. Complete the [distribution checks](distribution.md) on all eight targets and obtain maintainer approval before publishing.
 
 ## Performance targets
 

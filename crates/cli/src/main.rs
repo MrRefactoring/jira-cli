@@ -323,7 +323,7 @@ async fn run(cli: &Cli) -> Result<()> {
         Cmd::Field { action, no_cache } => fields::run(cli, action, *no_cache).await?,
         Cmd::Cache { action, kind } => fields::cache(cli, action, kind.as_deref())?,
         Cmd::Version => {
-            json!({"version":env!("CARGO_PKG_VERSION"),"sdk":"0.6.0","operations":generated::catalog().count()})
+            json!({"version":env!("CARGO_PKG_VERSION"),"sdk":jira::core::VERSION,"operations":generated::catalog().count()})
         }
         Cmd::Capabilities => {
             json!({"compiled":schema(&[],false)?,"operations":generated::catalog().count()})

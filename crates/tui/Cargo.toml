@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Interactive issue browser, boards and visual JQL editor for Jira CLI"
 
 [lints]
 workspace = true

@@ -13,7 +13,7 @@ repository = "https://github.com/MrRefactoring/jira-cli"
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-jira = { path = "../jira.rs", version = "=0.6.0", features = ["cloud","server","admin","agile","assets","assets-server","service-desk","service-desk-server","teams","user-management","user-provisioning"] }
+jira = { path = "../jira.rs", version = "=0.6.1", features = ["cloud","server","admin","agile","assets","assets-server","service-desk","service-desk-server","teams","user-management","user-provisioning"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros","rt","time"] }

@@ -18,6 +18,15 @@ The test packs both tarballs, installs them offline with scripts disabled, and c
 
 The manual Package rehearsal workflow uses six native runners and two Alpine Linux builds in Docker. It does not publish artifacts.
 
+## Prepare the first release
+
+1. Publish `jira` 0.6.1 after maintainer approval. Check that the registry package includes the `jql-parser` feature.
+2. Remove the sibling path from the workspace dependency. Keep the exact SDK version. Update `Cargo.lock`.
+3. Build from a clean checkout without a sibling SDK. Check that `jira version` reports the expected SDK and operation count.
+4. Run the CLI checks and the Package rehearsal workflow. Inspect each platform package before publication.
+5. For crates.io, publish `atlassian-text`, `jira-rs-cli-api` and `jira-rs-cli-core` first. Publish `jira-rs-cli-tui` after core. Publish `jira-rs-cli` last.
+6. For npm, publish all eight platform packages before `@jira.js/cli`. Install the wrapper in a clean directory and check both command names.
+
 ## Release gates
 
 - Match the workspace version, wrapper version and eight optional package versions.

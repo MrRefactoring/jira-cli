@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "jira"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bytes",
  "form_urlencoded",

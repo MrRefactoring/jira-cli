@@ -1,6 +1,6 @@
 # Jira CLI
 
-This development version uses the Rust crate jira 0.6.0. The commands jira and jrs run the same code.
+This release candidate uses the local jira 0.6.1 crate. The commands jira and jrs run the same code.
 
 ## Set up a project or CI job
 
@@ -10,6 +10,18 @@ Use `--profile` only with an existing profile.
 Use `jira init --ci` to check environment variables without file changes or network access.
 Use `jira doctor --no-config --check authentication --report` to check the identity with Jira.
 Do not print the values of authentication variables.
+
+## Search issues and manage filters
+
+Use `jira issue list --jql JQL --json` in a script.
+Use `jira tui` in a terminal.
+Press Ctrl+F to edit JQL. Press F2 to switch editors.
+Press F7 to open the saved filters menu.
+Press / to search by name. Data Center searches favorites only.
+Check the filter ID and owner before you replace the draft.
+On Cloud, press F8 to change your favorites.
+Press y to approve the change. Press Esc to cancel.
+A read-only profile blocks writes to Jira.
 
 ## Import a profile
 
