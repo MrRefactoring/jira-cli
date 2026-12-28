@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 - 2026-12-28
 
 - Run `jira` or `jrs` against Jira Cloud and Data Center. Inspect 1,533 API operations across 11 SDK surfaces.
 - Configure profiles, store credentials in the operating system, diagnose connections and install shell completions.

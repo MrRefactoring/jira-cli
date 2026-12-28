@@ -2,7 +2,11 @@
 
 A command-line client for Jira Cloud and Data Center built on [jira.rs](https://github.com/MrRefactoring/jira.rs).
 
-This project is in development. No packages have been released. The current `jira-cli` crate and the Homebrew Core formula of the same name belong to other projects.
+## Install
+
+Choose one installer. With Node.js 22 or later, run `npm install --global @jira.js/cli`. With Rust 1.91 or later, run `cargo install --locked jira-rs-cli`. You can also download the archive for your platform from [GitHub Releases](https://github.com/MrRefactoring/jira-cli/releases).
+
+Run `jira version` to check the installation. If another tool already provides `jira`, run `cargo install --locked jira-rs-cli --bin jrs` to install only the alternate command. The `jira-cli` crate and the Homebrew Core formula of the same name belong to other projects.
 
 [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [License](LICENSE)
 
@@ -390,7 +394,7 @@ For creation, the CLI uses the configured default project and issue type when yo
 
 ## Issue list comparison
 
-These results compare the list commands in [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/releases/tag/v1.7.0), [rvben v0.4.25](https://github.com/rvben/jira-cli/tree/v0.4.25) and the Jira CLI 0.1.0 release candidate. A dash means the reviewed command does not offer that feature.
+These results compare the list commands in [ankitpokhrel v1.7.0](https://github.com/ankitpokhrel/jira-cli/releases/tag/v1.7.0), [rvben v0.4.25](https://github.com/rvben/jira-cli/tree/v0.4.25) and Jira CLI 0.1.0. A dash means the reviewed command does not offer that feature.
 
 | Feature | ankitpokhrel | rvben | This CLI |
 | --- | --- | --- | --- |
@@ -794,7 +798,7 @@ jira cache clear -p work --kind labels
 
 For a spreadsheet, use `jira issue list --project DEMO --fields summary,status --csv`. For a pipe, select `--json`, `--ndjson`, `--tsv` or `--markdown`. Use `jira completion zsh` to print the shell definitions. See [agent instructions](llms.txt) and the [optional skill](skills/jira/SKILL.md).
 
-See [distribution rehearsal](docs/distribution.md) for a local npm installation test. The npm packages are not published.
+See [distribution rehearsal](docs/distribution.md) for a local npm installation test.
 
 ## Shell completion
 
