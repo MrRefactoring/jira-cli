@@ -11,7 +11,7 @@ Milestones are acceptance gates. Version numbers follow tested functionality.
 
 ## Implementation progress
 
-The 0.1.0 candidate includes Git branch workflows, streaming attachments, Markdown images and resumable JQL move plans for Cloud. The optional TUI supports issue creation and editing, board and sprint views, draft recovery, visual JQL editing and saved Jira filters.
+Version 0.1.0 includes Git branch workflows, streaming attachments, Markdown images and resumable JQL move plans for Cloud. The optional TUI supports issue creation and editing, board and sprint views, draft recovery, visual JQL editing and saved Jira filters.
 
 The workspace pins `jira` 0.6.1 from crates.io. The TUI enables `jql-parser`. Complete the [distribution checks](distribution.md) on all eight targets and obtain maintainer approval before publishing.
 
