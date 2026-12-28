@@ -158,6 +158,18 @@ jobs:
           for package in ./dist/jira.js-cli-{darwin,linux,win32}-*.tgz "./dist/jira.js-cli-$VERSION.tgz"; do
             npm publish "$package" --access public --ignore-scripts --provenance
           done
+      - name: Wait for the public npm index
+        timeout-minutes: 15
+        run: |
+          for file in ./dist/*.tgz; do
+            name=$(tar -xOf "$file" package/package.json | jq -er .name)
+            expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+            until actual=$(npm view "$name@$VERSION" dist.integrity --prefer-online --fetch-retries=0 --fetch-timeout=15000); do
+              echo "Waiting for $name@$VERSION"
+              sleep 20
+            done
+            test "$actual" = "$expected"
+          done
       - name: Check the published CLI and create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
